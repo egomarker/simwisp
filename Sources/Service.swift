@@ -78,6 +78,18 @@ final class Service {
         return cookies.contains { let parts = $0.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1); return parts.count == 2 && parts[0] == "simwisp_session" && equal(String(parts[1]), cookie) }
     }
     private func upgrade(_ request: HTTPRequest, client: ClientConnection) {
+        // Already checked for same-origin and the session cookie by HTTPServer.
+        // Never run the one-controller replacement path for an audio socket.
+        if request.path == "/ws/audio" {
+            client.onMessage = { [weak self, weak client] text in
+                guard let self, let client else { return }
+                client.onMessage = { [weak client] _ in client?.close() }
+                guard let audio = EmulatorAudioRequest.parse(text), !self.stopping.contains(audio.id),
+                      let viewer = self.streams[audio.id] else { client.close(); return }
+                viewer.attachAudio(audio, to: client)
+            }
+            return
+        }
         if request.path == "/ws/pty" { terminals.attach(request, client: client); return }
         if request.path == "/ws/metro-console" { metro.install(client, allowedDevice: { [weak self] id in self?.streams[id] != nil && self?.stopping.contains(id) == false }); return }
         devices.requestRefresh { [weak self, weak client] in

@@ -2,6 +2,7 @@ import { fetchInfo, fetchSims, fetchAvailableDevices, fetchIOSWindows, bootSim, 
 import { SimStream } from './stream.js';
 import { AndroidBackends, backendIcon } from './android-backends.js';
 import { AndroidAccessibilityMenu } from './android-accessibility.js';
+import { EmulatorSound } from './emulator-audio.js';
 import { IOSCapture } from './ios-capture.js';
 import { initTheme } from './theme.js';
 import { MetroDiscovery, consoleIdentity, resolveConsole } from './metro-discovery.js';
@@ -666,7 +667,7 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
 
   frameEl.append(canvasEl, overlayEl);
 
-  const physical = platform === 'android' && !udid.startsWith('emulator-');
+  const physical = platform === 'android' && (!udid.startsWith('emulator-') || allSims.find(s => s.id === udid)?.physical === true);
   const headless = !physical && (_pendingBoots.get(udid)?.headless === true || allSims.find(s => s.id === udid)?.headless === true);
   panelEl.dataset.headless = String(headless);
   const pillEl = createPill(udid, name, platform, physical);
@@ -697,6 +698,8 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
     const identity = physical ? 'device:' + udid : allSims.find(s => s.id === udid)?.avd || name;
     panel.backends = new AndroidBackends(pillEl.querySelector('.backend-trigger'), name, identity, choices => panel.stream?.switchBackends(choices), { physical, headless });
     const button = pillEl.querySelector('[data-action="accessibility"]');
+    const speaker = pillEl.querySelector('[data-action="sound"]');
+    if (speaker) panel.sound = new EmulatorSound(speaker, udid, identity);
     panel.accessibilityMenu = new AndroidAccessibilityMenu(button, {
       read: () => fetchAndroidAccessibility(udid),
       write: (setting, enabled) => setAndroidAccessibility(udid, setting, enabled),
@@ -733,6 +736,7 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
 
   // ── Stream ──
   panel.stream = new SimStream(udid, canvasEl, {
+    sound: panel.sound,
     fps:     parseInt(fpsSlider.value),
     quality: parseInt(qualSlider.value),
     data_saver: dsBtn.classList.contains('active'),
@@ -1056,6 +1060,8 @@ function createPill(udid, name, platform, physical = false) {
       ? '<button class="pill-btn" data-action="two-finger" title="TalkBack scroll (ADB swipe)" aria-pressed="false">2F</button>'
       : ''}
     ${platform === 'android' ? '<button class="pill-btn a11y-toggle" data-action="accessibility" title="Android accessibility" aria-haspopup="dialog" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7" r="1"/><path d="m7 10 5 1 5-1M12 11v4m0 0-3 3m3-3 3 3"/></svg><span>A11y</span></button>' : ''}
+    ${platform === 'android' && !physical && /^emulator-[1-9][0-9]{0,4}$/.test(udid)
+      ? '<button type="button" class="pill-btn sound-trigger" data-action="sound" aria-label="Sound"></button>' : ''}
     <button class="pill-btn" data-action="kbd" title="Keyboard">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <rect x="1" y="5" width="18" height="11" rx="2"/>

@@ -140,6 +140,12 @@ The bridge validates Objective-C method signatures, constructed message allocati
 
 Use `make test-native-input` for inert state/ownership tests, `make test-native-input-builders` for explicitly no-device private message/ABI checks (`make test-native-input-services` selects only its four service-message constructors), and `make test-native-input-browser` for owned synthetic HTTPS/WebCodecs/picker/lifecycle fixtures. Use `make test-headless-ios-controls` for the new orientation/Shake command, cancellation and owned-local-IPC checks. None builds or restarts the app bundle, connects a real HID client or sends input to a simulator.
 
+### Android emulator sound
+
+Open the speaker next to Accessibility, then turn on **Stream sound**. Sound starts off. The default is mono 12 kHz, 8-bit PCM (96 kbps before framing). Pick a quality preset or change bit depth and frequency individually. Only the format is remembered in this browser. Enabling another emulator in the tab turns the first one off. Pausing, hiding the page or losing the viewer connection stops sound; toggle it on again to resume.
+
+This streams all emulator output, including notifications. It needs a secure browser with AudioWorklet and an emulator exposing authenticated `streamAudio` on loopback. It does not record, use the Mac microphone or change video settings. Physical phones and iOS have no sound control. Run `make test-emulator-audio` with Node 22 and Chrome for isolated synthetic checks.
+
 ### Android accessibility menu
 
 The Android **A11y** button opens an upward menu with four switches: **TalkBack**, **200% text size**, **Bold font**, and **High contrast**. Switch position shows state, without redundant On/Off labels or an explanatory footer. **Show TalkBack inspector** opens the existing speech/details pane. Its logcat reader remains gated on that pane being open and its stream active. The separate React Native console and iOS controls are unchanged.

@@ -127,6 +127,13 @@ test-android-jpeg-surface:
 test-android-jpeg: test-android-jpeg-surface
 	@ANDROID_JPEG=1 NODE='$(NODE)' Tests/Android/run.sh
 
+.PHONY: test-emulator-audio
+test-emulator-audio:
+	@set -euo pipefail; root=$$(mktemp -d /tmp/simwisp-audio-tests.XXXXXX); trap 'rm -rf "$$root"' EXIT; \
+	 xcrun swiftc -swift-version 5 -sdk '$(SDK)' -target $(ARCH)-apple-macosx14.0 $(filter-out Sources/SimwispApp.swift,$(SOURCES)) Tests/EmulatorAudio/main.swift -o "$$root/fixture"; \
+	 "$(NODE)" Tests/EmulatorAudio/worklet.mjs; \
+	 for phase in popup playback guards lifecycle delayed; do "$(NODE)" Tests/EmulatorAudio/integration.mjs "$$root/fixture" "$$phase"; done
+
 .PHONY: test-raw-storage
 test-raw-storage:
 	@set -euo pipefail; root=$$(mktemp -d /tmp/simwisp-raw-storage-tests.XXXXXX); trap 'rm -rf "$$root"' EXIT; \

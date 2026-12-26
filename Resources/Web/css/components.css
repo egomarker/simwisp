@@ -819,5 +819,13 @@
 .android-a11y-divider{height:1px;background:var(--border-subtle);margin:5px 7px}
 .android-a11y-request-status{padding:8px 10px 5px;font-size:11px;line-height:1.5;color:var(--text-secondary);overflow-wrap:anywhere}
 .android-a11y-request-status:empty{display:none}.android-a11y-request-status.error{color:var(--error)}
+/* Emulator sound uses the same popover, divider, and switch as Accessibility. */
+.sound-trigger.audible { color:var(--success); background:var(--success-bg) }
+.sound-trigger:not(.audible) .sound-on, .sound-trigger.audible .sound-off,
+.sound-menu [aria-checked=false] .sound-on, .sound-menu [aria-checked=true] .sound-off { display:none }
+.sound-menu label, .sound-menu footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 10px; font-size:13px }
+.sound-menu select { font:inherit; font-weight:500; color:var(--text-primary); background:var(--bg-overlay); border:1px solid var(--border); border-radius:8px; padding:6px; min-height:36px; width:124px; max-width:55% }
+.sound-menu select:focus-visible { outline:2px solid var(--accent) }
+.sound-menu footer { padding-block:8px; color:var(--text-secondary); font-size:11px; font-variant-numeric:tabular-nums }
 .a11y-toggle[aria-expanded=true]{background:var(--accent-bg);color:var(--accent);border-color:var(--accent-border)}
 @media(max-width:700px){.android-a11y-row{min-height:50px}}

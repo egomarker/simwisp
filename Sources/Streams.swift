@@ -89,6 +89,10 @@ final class StreamSession: @unchecked Sendable {
     private var sentFPS = 0.0
     private var lastHeartbeat: Double = 0
     private var videoReady = false
+    private var audioViewer: String?
+    private var audioRevision = 0
+    private var audio: EmulatorAudio?
+    private var nextAudio: (EmulatorAudioRequest, ClientConnection)?
     private var videoEpoch: UInt32 = 1
     private var wireFrameID: UInt32 = 0
     private var forceKeyframe = true
@@ -135,7 +139,12 @@ final class StreamSession: @unchecked Sendable {
         guard !closed else { return }
         client.onMessage = { [weak self] text in self?.message(dictionary(Data(text.utf8))) }
         client.onClose = { [weak self] in self?.stop() }
-        client.sendJSON(["type": "input_capabilities", "live_touch": true, "video_flow": "paced-v1"])
+        var capabilities: [String: Any] = ["type": "input_capabilities", "live_touch": true, "video_flow": "paced-v1"]
+        if supportsAudio {
+            audioViewer = UUID().uuidString
+            capabilities["audio_viewer"] = audioViewer
+        }
+        client.sendJSON(capabilities)
         if !isAndroid { publishIOSCapture() }
         if let window = devices.window(id) { client.sendJSON(["type": "rotated", "landscape": window.landscape]) }
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -169,11 +178,53 @@ final class StreamSession: @unchecked Sendable {
         }
         timer?.schedule(deadline: .now() + max(0.0001, deadline - now), leeway: .microseconds(100))
     }
+    private var supportsAudio: Bool {
+        !physicalAndroid && DeviceControl.validID(id, platform: "android") && devices.device(id)?.platform == "android"
+    }
+
+    func attachAudio(_ request: EmulatorAudioRequest, to socket: ClientConnection) {
+        guard !closed, !client.isClosed, !paused, videoReady, supportsAudio,
+              request.id == id, request.viewer == audioViewer, request.revision > audioRevision else {
+            socket.close(); return
+        }
+        audioRevision = request.revision
+        stopAudio()
+        nextAudio = (request, socket)
+        socket.onClose = { [weak self] in self?.nextAudio = nil }
+        startPendingAudio()
+    }
+
+    // Coalesce rapid quality changes. Retire the old child before opening the
+    // latest request, without delaying video, input, or another device.
+    private func startPendingAudio() {
+        guard audio == nil, let (request, socket) = nextAudio else { return }
+        nextAudio = nil
+        guard !closed, !paused, !socket.isClosed, supportsAudio else { socket.close(); return }
+        let source = EmulatorAudio(request, client: socket, network: queue)
+        audio = source
+        let done = beginCaptureWork()
+        source.start(discover: rawDiscovery) { [weak self] in
+            self?.audio = nil
+            self?.startPendingAudio()
+            done()
+        }
+    }
+
+    private func stopAudio() {
+        nextAudio?.1.close(); nextAudio = nil
+        audio?.client.close()
+    }
+
     private func tick() {
         guard !closed else { return }
         defer { publishStats(); reconcileAccessibility(); reschedule() }
         let now = monotonic()
-        if now - lastHeartbeat > 8 { client.sendJSON(["type": "frame_heartbeat"]); client.ping(); lastHeartbeat = now }
+        if now - lastHeartbeat > 8 {
+            client.sendJSON(["type": "frame_heartbeat"]); client.ping(); lastHeartbeat = now
+            if let audio {
+                if supportsAudio { audio.client.ping() } else { stopAudio() }
+            }
+        }
         guard videoReady else { nextFrame = now + 0.25; return }
         if !paused && (flow.unresponsive(now: now) || sendStarted.map({ now - $0 > StreamFlow.receiptTimeout }) == true) {
             // TCP cannot retract old bytes. Reconnect rather than retain seconds
@@ -664,7 +715,7 @@ final class StreamSession: @unchecked Sendable {
                 if changed { backendSettingsAt = monotonic() + 0.35 }
             }
             if let value = data["data_saver"] as? Bool, value != dataSaver { dataSaver = value; requestKeyframe() }
-            if let value = data["stream_paused"] as? Bool, value != paused { paused = value; releaseIOSInput(); if iosInputMode == .native { if !value {iosInputFailed=false;iosInputReason=nil};iosInputEffective=iosInputFailed ? "unavailable":(value ? "paused":"idle");publishIOSCapture() }; requestKeyframe(newEpoch: true); if isAndroid { resetAndroid() }; if iosCaptureMode == .native { releaseNative();nativeFailed=false;nativeReason=nil;nativeEffective="starting";publishIOSCapture() } }
+            if let value = data["stream_paused"] as? Bool, value != paused { paused = value; if paused { stopAudio() }; releaseIOSInput(); if iosInputMode == .native { if !value {iosInputFailed=false;iosInputReason=nil};iosInputEffective=iosInputFailed ? "unavailable":(value ? "paused":"idle");publishIOSCapture() }; requestKeyframe(newEpoch: true); if isAndroid { resetAndroid() }; if iosCaptureMode == .native { releaseNative();nativeFailed=false;nativeReason=nil;nativeEffective="starting";publishIOSCapture() } }
             if let value = data["accessibility_enabled"] as? Bool { accessibility.update(paneOpen: value, streamActive: value && accessibilityStreamReady, subscription: data["accessibility_subscription"] as? Int) }
         } else {
             guard DeviceInput.supportedTypes.contains(type) else { return }
@@ -784,7 +835,7 @@ final class StreamSession: @unchecked Sendable {
     }
     func stop(completion: @escaping () -> Void = {}) {
         if !closed {
-            closed = true; accessibility.stop()
+            closed = true; stopAudio(); accessibility.stop()
             timer?.cancel(); timer = nil; pendingInput.removeAll(); releaseIOSInput(); input.cancel(id); releaseAndroid(); releaseJPEG(); releaseRaw(); releaseNative(); releaseCapture(); onClose?(); onClose = nil
         }
         // Await only this device's capture work, including an in-flight configure.

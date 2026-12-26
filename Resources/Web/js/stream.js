@@ -28,7 +28,7 @@ export class SimStream {
   // Emulator scrcpy's unscaled native budget must survive scaled/headless reconnects.
   #scrcpyBaseSize = null; #effectiveCapture = null;
   #onStatus; #onFirstFrame; #onOrientationChange; #onRotateStart; #onRotateEnd;
-  #onStats; #onAccessibility; #onStopped; #onBackends; #cancelPointer = () => {}; #statsTimer = null;
+  #onStats; #onAccessibility; #sound; #onStopped; #onBackends; #cancelPointer = () => {}; #statsTimer = null;
   #stats = { frames: 0, bytes: 0, dropped: 0, lastFrames: 0, lastBytes: 0, lastAt: 0, fps: 0, bps: 0, avgFrame: 0 };
   #serverStats = { fps: null, sentFps: null, quality: null };
 
@@ -47,6 +47,7 @@ export class SimStream {
       onRotateEnd,
       onStats,
       onAccessibility,
+      sound,
       onStopped,
     } = {}
   ) {
@@ -62,6 +63,7 @@ export class SimStream {
     this.#onRotateEnd = onRotateEnd ?? (() => {});
     this.#onStats = onStats ?? (() => {});
     this.#onAccessibility = onAccessibility ?? (() => {});
+    this.#sound = sound;
     this.#onStopped = onStopped ?? (() => {});
     this.#onBackends = onBackends ?? (() => {});
 
@@ -82,6 +84,7 @@ export class SimStream {
 
   updateSettings(patch) {
     Object.assign(this.settings, patch);
+    if (typeof patch.stream_paused === 'boolean') this.#sound?.pause(patch.stream_paused);
     if (patch.stream_paused === true) { this.#cancelPointer(); this.#resetDecoder(); }
     this.send({ type: 'settings', ...patch });
   }
@@ -98,6 +101,7 @@ export class SimStream {
     this.#twoFinger = Boolean(enabled);
   }
   destroy() {
+    this.#sound?.destroy(); this.#sound = null;
     this.#cancelPointer(); this.#destroyed = true; this.#resetDecoder();
     clearTimeout(this.#noFrameTimer);
     clearTimeout(this.#connectTimer);
@@ -129,6 +133,7 @@ export class SimStream {
   }
 
   #unsupported(message) {
+    this.#sound?.bind(null);
     this.#resetDecoder();
     clearTimeout(this.#noFrameTimer); clearTimeout(this.#connectTimer);
     clearTimeout(this.#reconnectTimer); clearInterval(this.#watchdog); clearInterval(this.#statsTimer); clearInterval(this.#feedbackTimer);
@@ -301,6 +306,7 @@ export class SimStream {
 
   #connect() {
     if (this.#destroyed) return;
+    this.#sound?.bind(null);
     clearTimeout(this.#connectTimer); clearTimeout(this.#reconnectTimer); clearTimeout(this.#noFrameTimer);
     clearInterval(this.#feedbackTimer); this.#feedbackTimer = null;
     this.#awaitingRecovery = false; this.#recoveryEpoch = null; this.#receivedEpoch = null; this.#receivedID = null;
@@ -336,6 +342,7 @@ export class SimStream {
       if (this.#ws !== ws || this.#destroyed) return;
       clearTimeout(this.#connectTimer); clearTimeout(this.#noFrameTimer);
       clearInterval(this.#feedbackTimer); this.#feedbackTimer = null; this.#resetDecoder();
+      this.#sound?.bind(null);
       this.#onStatus('reconnecting');
       this.#reconnectTimer = setTimeout(() => this.#connect(), RECONNECT_DELAY);
     };
@@ -368,6 +375,7 @@ export class SimStream {
           if (this.settings.accessibility_enabled === true && this.settings.stream_paused !== true) this.#onAccessibility(msg);
         } else if (msg.type === 'input_capabilities') {
           if (msg.video_flow !== 'paced-v1') { this.#unsupported('Streaming protocol updated; update the app and reload this page.'); return; }
+          this.#sound?.bind(msg.audio_viewer || null);
           this.#liveTouch = msg.live_touch === true;
           this.#sessionReady();
         } else if (msg.type === 'capture_error' || msg.type === 'input_error') {

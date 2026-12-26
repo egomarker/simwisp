@@ -241,6 +241,8 @@ enum EmulatorRawWire {
     }
     final class Messages {
         private let pool=SlabPool()
+        private let limit:Int
+        init(limit:Int = EmulatorRawWire.maxMessage) { self.limit = min(limit, EmulatorRawWire.maxMessage) }
         private var header=[UInt8](repeating:0,count:5), headerCount=0
         private var expected:Int?, used=0, lease:Lease?
         private(set)var peakBytes=0
@@ -259,7 +261,7 @@ enum EmulatorRawWire {
                     guard headerCount==5 else { break }
                     guard header[0]==0 else { throw WispError("Compressed gRPC raw images are unsupported") }
                     let n=header.dropFirst().reduce(0){($0<<8)|Int($1)}
-                    guard n<=maxMessage else { throw WispError("Invalid gRPC raw image size") }
+                    guard n<=limit else { throw WispError("Invalid gRPC message size") }
                     expected=n;used=0
                     if n==0 { expected=nil;headerCount=0;peakBytes=max(peakBytes,5);try emit(Bytes());continue }
                     lease=try pool.take(n)
