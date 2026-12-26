@@ -7,14 +7,14 @@ func check(_ name: String, _ pass: @autoclosure () -> Bool) {
 }
 let id = "eventId=type:EVENT_TYPE_ACCESSIBILITY subtype:TYPE_VIEW_ACCESSIBILITY_FOCUSED displayId:0 time:123"
 let otherID = id.replacingOccurrences(of: "time:123", with: "time:124")
-let speech = "ADHD. Attention-Deficit/Hyperactivity Disorder, Button, Opens this decision support tool"
-let focus = "10-11 11:11:00.123 V/talkback: \(id) interpretation=AccessibilityFocused{ eventSourceNode=contentDescription: ADHD. Attention-Deficit/Hyperactivity Disorder; text: null; tooltipText: Opens this decision support tool; packageName: guidelines.childrensmercy.com.iguidelines; className: android.widget.Button; boundsInScreen: Rect(37, 451 - 1043, 819); selected: false; checked: false; checkable: false; enabled: true; clickable: true; longClickable: false; focusable: true; focused: false; scrollable: false; visible: true; importantForAccessibility: true; password: false; [ACTION_FOCUS, ACTION_SELECT, ACTION_CLEAR_SELECTION, ACTION_CLICK, ACTION_CLEAR_ACCESSIBILITY_FOCUS, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, ACTION_SET_SELECTION, ACTION_SHOW_ON_SCREEN]"
+let speech = "Maps. Long-Distance/Route Planning Tools, Button, Opens this route planning guide"
+let focus = "10-11 11:11:00.123 V/talkback: \(id) interpretation=AccessibilityFocused{ eventSourceNode=contentDescription: Maps. Long-Distance/Route Planning Tools; text: null; tooltipText: Opens this route planning guide; packageName: com.example.fieldguide.android; className: android.widget.Button; boundsInScreen: Rect(37, 451 - 1043, 819); selected: false; checked: false; checkable: false; enabled: true; clickable: true; longClickable: false; focusable: true; focused: false; scrollable: false; visible: true; importantForAccessibility: true; password: false; [ACTION_FOCUS, ACTION_SELECT, ACTION_CLEAR_SELECTION, ACTION_CLICK, ACTION_CLEAR_ACCESSIBILITY_FOCUS, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, ACTION_SET_SELECTION, ACTION_SHOW_ON_SCREEN]"
 let speak = "10-11 11:11:00.140 V/talkback: Pipeline( \(id) action=SPEAK text=\"\(speech)\""
 var time = 1.0
 let parser = TalkBackParser(clock: { time })
 let first = parser.consume(focus)!
-check("Focus label and tooltip", first["label"] as? String == "ADHD. Attention-Deficit/Hyperactivity Disorder" && first["tooltip"] as? String == "Opens this decision support tool")
-check("Package/class", first["package"] as? String == "guidelines.childrensmercy.com.iguidelines" && first["class"] as? String == "android.widget.Button")
+check("Focus label and tooltip", first["label"] as? String == "Maps. Long-Distance/Route Planning Tools" && first["tooltip"] as? String == "Opens this route planning guide")
+check("Package/class", first["package"] as? String == "com.example.fieldguide.android" && first["class"] as? String == "android.widget.Button")
 check("No Center field anywhere in bounds", (first["bounds"] as? [String: Int]) == ["left":37,"top":451,"right":1043,"bottom":819,"width":1006,"height":368])
 check("12 properties", (first["properties"] as? [String:String])?.count == 12)
 check("Nine actions", (first["actions"] as? [String])?.count == 9)
@@ -26,7 +26,7 @@ check("Unchanged speech not resent", parser.consume(speak) == nil)
 let role = parser.consume("V/talkback: TreeNodesDescription \(id) role=ROLE_BUTTON")
 check("Correlated role", role?["role"] as? String == "ROLE_BUTTON")
 check("Uncorrelated role ignored", parser.consume("V/talkback: TreeNodesDescription \(otherID) role=ROLE_CHECKBOX") == nil)
-let tts = "V/talkback: TalkBackFeedbackProvider \(id) ttsOutput=ADHD composed queueMode=1"
+let tts = "V/talkback: TalkBackFeedbackProvider \(id) ttsOutput=Maps composed queueMode=1"
 check("Fallback cannot overwrite exact speech", parser.consume(tts) == nil)
 _ = parser.consume(focus)
 check("Fallback labeled", parser.consume(tts)?["speech_source"] as? String == "composed")
@@ -47,9 +47,9 @@ check("Bounds validation", TalkBackParser.bounds("Rect(1, 2 - 0, 1)") == nil && 
 check("Negative bounds supported", TalkBackParser.bounds("Rect(-37, -451 - 1043, 819)")?["width"] == 1080)
 _ = parser.consume(focus); parser.reset()
 check("Reset drops all correlation state", parser.consume(speak) == nil)
-let unicodeSpeech = speak.replacingOccurrences(of:speech,with:#"Hello \"world\" \\ ADHD ё"#)
+let unicodeSpeech = speak.replacingOccurrences(of:speech,with:#"Hello \"world\" \\ Maps ё"#)
 _ = parser.consume(focus)
-check("Escaped speech/unicode", parser.consume(unicodeSpeech)?["speech"] as? String == "Hello \"world\" \\ ADHD ё")
+check("Escaped speech/unicode", parser.consume(unicodeSpeech)?["speech"] as? String == "Hello \"world\" \\ Maps ё")
 
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("simwisp-a11y-unit-" + UUID().uuidString)
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])

@@ -1,6 +1,11 @@
-import { fetchInfo, fetchSims, fetchAvailableDevices, bootSim, bootAvd, requestPermission } from './api.js';
+import { fetchInfo, fetchSims, fetchAvailableDevices, fetchIOSWindows, bootSim, bootAvd, stopSim, fetchStopStatus, requestPermission, fetchAndroidAccessibility, setAndroidAccessibility } from './api.js';
 import { SimStream } from './stream.js';
+import { AndroidBackends, backendIcon } from './android-backends.js';
+import { AndroidAccessibilityMenu } from './android-accessibility.js';
+import { EmulatorSound } from './emulator-audio.js';
+import { IOSCapture } from './ios-capture.js';
 import { initTheme } from './theme.js';
+import { MetroDiscovery, consoleIdentity, resolveConsole } from './metro-discovery.js';
 
 initTheme();
 
@@ -8,6 +13,7 @@ initTheme();
 const $ = id => document.getElementById(id);
 const app            = $('app');
 const deviceList     = $('device-list');
+const deviceActionStatus = $('device-action-status');
 const mobileMenuBtn  = $('mobile-menu-btn');
 const sidebarBackdrop = $('sidebar-backdrop');
 const addSimBtn      = $('add-sim-btn');
@@ -36,6 +42,11 @@ const permsList      = $('perms-list');
 // ── State ────────────────────────────────────────────────────────────────────
 let allSims = [];
 let hasAdb = false;
+let canStopDevices = false;
+let canLaunchHeadless = false;
+const stoppingIds = new Set();
+let deviceAction = null; // latest keyed action owns the single status banner
+let simsLoadVersion = 0;
 const _pendingBoots = new Map(); // id → {name, platform}  (booting but not yet in sims)
 
 // udid → { stream, panelEl, frameEl, canvasEl, overlayEl, pillEl, dotEl, ro, appearMode }
@@ -63,7 +74,7 @@ function updateViewportVars() {
   app.classList.toggle('keyboard-open', keyboardInset > 60);
 
   requestAnimationFrame(() => {
-    termTabs.find(t => t.id === activeTermTabId)?.terminal.fit();
+    termTabs.find(t => t.id === activeTermTabId)?.controller.fit();
     if (keyboardInset <= 60) simPanels.forEach(p => sizeFrame(p));
   });
 }
@@ -249,8 +260,32 @@ function _writeSimsCache(sims, info) {
   } catch {}
 }
 
+// Fresh server mode is authoritative. Reconfigure an existing picker/session
+// once when it changes; cached sidebar rows never flip an already-live panel.
+function synchronizePanelMode(udid, headless) {
+  const panel = simPanels.get(udid);
+  if (!panel || panel.physical || typeof headless !== 'boolean' || panel.headless === headless) return;
+  panel.headless = headless; panel.panelEl.dataset.headless = String(headless);
+  panel.backends?.destroy();
+  const change = choices => panel.stream?.switchBackends(choices);
+  if (panel.platform === 'ios') {
+    const shake = panel.pillEl.querySelector('[data-action=shake]');
+    shake.title = headless ? 'Shake' : 'Shake (Control–Command–Z)';shake.setAttribute('aria-label',shake.title);
+    panel.backends = new IOSCapture(panel.pillEl.querySelector('.backend-trigger'),panel.name,udid,change,{headless});
+  } else if (panel.platform === 'android') {
+    const identity = allSims.find(s => s.id === udid)?.avd || panel.name;
+    panel.backends = new AndroidBackends(panel.pillEl.querySelector('.backend-trigger'),panel.name,identity,change,{physical:false,headless});
+  }
+  panel.stream?.switchBackends(panel.backends?.choices);
+}
+function synchronizePanelModes(sims) {
+  for (const sim of sims) synchronizePanelMode(sim.id,sim.headless);
+}
+
 // ── Device list ──────────────────────────────────────────────────────────────
-async function loadSims() {
+async function loadSims({ reconcileAction = true } = {}) {
+  const version = ++simsLoadVersion;
+  const action = reconcileAction && deviceAction?.phase !== 'stopping' ? deviceAction : null;
   // Show cached data immediately so the sidebar isn't blank while we wait
   const cached = _readSimsCache();
   if (cached?.sims) {
@@ -269,12 +304,18 @@ async function loadSims() {
 
   try {
     const [sims, info] = await Promise.all([fetchSims(), fetchInfo()]);
+    if (version !== simsLoadVersion) return;
+    if (!Array.isArray(sims)) throw new Error('Invalid device list');
     allSims = sims;
+    synchronizePanelModes(sims);
     hasAdb = info.has_adb !== false;
     _writeSimsCache(sims, info);
     updateModeBadge(info);
     renderPermsWidget(info);
     terminalCapability(info.features?.terminal);
+    metroDiscovery.capability(info.features?.metroConsole);
+    canStopDevices = info.features?.device_stop === true;
+    canLaunchHeadless = info.features?.headless_launch === true;
 
     if (info.bundle_id) {
       projFilterWrap.classList.add('visible');
@@ -285,8 +326,9 @@ async function loadSims() {
     }
 
     renderDeviceList();
+    await reconcileDeviceAction(action, version);
   } catch {
-    if (!cached?.sims) {
+    if (version === simsLoadVersion && !cached?.sims) {
       deviceList.innerHTML = '<div class="device-list-empty">Could not reach server</div>';
     }
   }
@@ -294,7 +336,10 @@ async function loadSims() {
 
 // ── Add-simulator popover ─────────────────────────────────────────────────────
 let _addDevices = [];
+let _bootError = '';
 let _bootingIds = new Set();
+// Original icon: detached window corners surrounding a play triangle.
+const headlessRunIcon = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke="none"/></svg>';
 
 let addReturnFocus = null;
 function openAddPopover() {
@@ -303,7 +348,7 @@ function openAddPopover() {
   addPopover.classList.remove('hidden');
   addPopover.setAttribute('aria-hidden', 'false');
   [...$('sidebar').children].forEach(el => { el.inert = el !== addPopover; });
-  addSearch.value = '';
+  addSearch.value = ''; _bootError = '';
   addList.innerHTML = '<div class="add-list-empty">Loading…</div>';
   addSearch.focus();
 
@@ -338,7 +383,7 @@ function renderAddList(query) {
     (groups[g] = groups[g] || []).push(d);
   }
 
-  addList.innerHTML = Object.entries(groups).map(([label, devs]) => `
+  addList.innerHTML = (_bootError ? `<div class="add-list-empty" role="alert">${esc(_bootError)}</div>` : '') + Object.entries(groups).map(([label, devs]) => `
     <div class="add-group">
       <div class="add-group-label">${label}</div>
       ${devs.map(d => {
@@ -351,9 +396,10 @@ function renderAddList(query) {
             <span class="add-device-name">${esc(d.name)}</span>
             ${d.runtime ? `<span class="add-device-sub">${esc(d.runtime)}</span>` : ''}
           </span>
-          <button class="add-boot-btn${booting ? ' booting' : ''}" title="${booting ? 'Booting…' : 'Boot'}">
+          <button type="button" class="add-boot-btn${booting ? ' booting' : ''}" data-launch-mode="windowed" title="${booting ? 'Booting…' : 'Run'}" aria-label="Run ${esc(d.name)}" ${booting ? 'disabled' : ''}>
             ${booting ? '<span class="add-spinner"></span>' : '▶'}
           </button>
+          ${canLaunchHeadless ? `<button type="button" class="add-boot-btn add-headless-btn${booting ? ' booting' : ''}" data-launch-mode="headless" title="Run headless" aria-label="Run ${esc(d.name)} headless" ${booting ? 'disabled' : ''}>${headlessRunIcon}</button>` : ''}
         </div>`;
       }).join('')}
     </div>`).join('');
@@ -362,59 +408,65 @@ function renderAddList(query) {
     const item = btn.closest('.add-device-item');
     btn.addEventListener('click', () => handleAddBoot(
       item.dataset.id, item.dataset.name, item.dataset.platform,
-      parseInt(item.dataset.w), parseInt(item.dataset.h)
+      parseInt(item.dataset.w), parseInt(item.dataset.h), btn.dataset.launchMode
     ));
   });
 }
 
-async function handleAddBoot(id, name, platform, w, h) {
+async function handleAddBoot(id, name, platform, w, h, mode = 'windowed') {
   if (_bootingIds.has(id)) return;
-  _bootingIds.add(id);
-  renderAddList(addSearch.value);
-
-  const prevAndroidIds = new Set(allSims.filter(s => s.id.startsWith('emulator-')).map(s => s.id));
-
+  _bootError = ''; _bootingIds.add(id); renderAddList(addSearch.value);
+  const iosHeadless = platform === 'ios' && mode === 'headless';
+  let closeSimulator = false;
   try {
-    if (platform === 'android') await bootAvd(id);
-    else await bootSim(id);
-  } catch { /* poll handles it */ }
-
-  closeAddPopover();
-  closeMobileSidebar();
-
-  // Show a booting row in the sidebar while we wait
-  if (platform === 'android') {
-    _pendingBoots.set(id, { name, platform });
-    renderDeviceList();
+    if (iosHeadless) {
+      const state = await fetchIOSWindows();
+      if (typeof state.windowed !== 'boolean') throw new Error('Could not determine whether Simulator windows are open');
+      if (state.windowed) {
+        if (!window.confirm(`Run ${name} headless?\nThis will close Simulator.app and ALL windowed iOS simulators. Unsaved app state may be lost. Continue?`)) {
+          _bootingIds.delete(id); renderAddList(addSearch.value); return;
+        }
+        closeSimulator = true;
+      }
+    }
+    if (platform === 'android') await bootAvd(id, mode);
+    else await bootSim(id, mode, closeSimulator);
+  } catch (error) {
+    _bootError = `Could not run ${name}: ${error.message || 'Unknown error'}`;
+    _bootingIds.delete(id); renderAddList(addSearch.value);
+    deviceActionMessage(_bootError, true);
+    return; // Never hide an actual launch failure behind a discovery poll.
   }
-
-  // Android emulators can take 2-3 minutes to fully boot
-  const timeout = platform === 'android' ? 180_000 : 90_000;
-
-  const poll = setInterval(async () => {
-    const sims = await fetchSims().catch(() => null);
-    if (!sims) return;
-    let booted = null;
-    if (platform === 'android') {
-      booted = sims.find(s => s.id.startsWith('emulator-') && !prevAndroidIds.has(s.id));
-    } else {
-      booted = sims.find(s => s.id === id);
-    }
-    if (booted) {
-      clearInterval(poll);
-      _bootingIds.delete(id);
-      _pendingBoots.delete(id);
-      allSims = sims;
-      renderDeviceList();
-      addSimPanel(booted.id, booted.name, booted.width, booted.height, booted.platform);
-    }
-  }, 2000);
-
-  setTimeout(() => {
-    clearInterval(poll);
-    _bootingIds.delete(id);
-    _pendingBoots.delete(id);
+  closeAddPopover(); closeMobileSidebar();
+  if (iosHeadless) {
+    // Boot acknowledged the exact UUID and confirmed GUI exit. Open that stream
+    // directly; do NOT fetch/reconcile the whole device list before video.
+    // Boot acceptance is not video readiness. Keep the launch pending and
+    // keep it out of the normal device rows until this stream draws a frame.
+    _pendingBoots.set(id, { name, platform, headless: true, awaitingFirstFrame: true });
     renderDeviceList();
+    addSimPanel(id, name, w, h, platform, true);
+    return;
+  }
+  _pendingBoots.set(id, { name, platform, headless: mode === 'headless' }); renderDeviceList();
+  const timeout = platform === 'android' ? 180_000 : 90_000;
+  let checking = false, finished = false;
+  const clear = () => { finished = true; clearInterval(poll); clearTimeout(expiry); _bootingIds.delete(id); _pendingBoots.delete(id); };
+  const poll = setInterval(async () => {
+    if (checking || finished) return; checking = true;
+    try {
+      const sims = await fetchSims();
+      if (finished) return;
+      const booted = sims.find(s => platform === 'android' ? s.platform === 'android' && s.avd === id : s.id === id);
+      if (!booted) return;
+      clear(); allSims = sims; synchronizePanelModes(sims); renderDeviceList();
+      addSimPanel(booted.id, booted.name, booted.width, booted.height, booted.platform);
+    } catch { /* A temporary discovery failure is not successful boot. */ }
+    finally { checking = false; }
+  }, 2000);
+  const expiry = setTimeout(() => {
+    clear(); renderDeviceList();
+    deviceActionMessage(`Could not confirm ${name} started. Refresh devices to check its state.`, true);
   }, timeout);
 }
 
@@ -426,11 +478,88 @@ addPopover.addEventListener('keydown', e => {
   if (e.key === 'Escape') { e.stopPropagation(); closeAddPopover(); }
 });
 
+function refreshDevicesAfterHeadlessFirstFrame(udid, panel) {
+  if (!panel.refreshDevicesOnFirstFrame || simPanels.get(udid) !== panel) return;
+  const pending = _pendingBoots.get(udid);
+  if (!pending?.awaitingFirstFrame || panel.pendingHeadlessBoot !== pending) return;
+  panel.refreshDevicesOnFirstFrame = false;
+  _pendingBoots.delete(udid); _bootingIds.delete(udid);
+  renderAddList(addSearch.value);
+  void loadSims({ reconcileAction: false }); // first displayed frame, once for this new stream
+}
+
+function deviceActionMessage(message, error = false) {
+  deviceActionStatus.textContent = message;
+  deviceActionStatus.dataset.state = error ? 'error' : 'ok';
+}
+function forgetStoppedDevice(id) {
+  allSims = allSims.filter(s => s.id !== id);
+  const cached = _readSimsCache();
+  if (cached) { try { localStorage.setItem(_SIMS_CACHE, JSON.stringify({ ...cached, sims: allSims })); } catch {} }
+}
+function pendingStopMessage(action) {
+  return `Stop requested for ${action.name}; awaiting confirmation. ${action.warning || 'Refresh devices to check its state.'}`;
+}
+async function reconcileDeviceAction(action, version) {
+  if (!action || deviceAction !== action || version !== simsLoadVersion) return;
+  if (action.phase === 'pending' && action.platform === 'android') {
+    try {
+      const status = await fetchStopStatus(action.id);
+      if (deviceAction !== action || version !== simsLoadVersion) return;
+      if (status.ok !== true || status.id !== action.id || status.platform !== 'android' || !['stopped', 'pending'].includes(status.state)) return;
+      if (status.state === 'stopped') {
+        action.phase = 'stopped'; forgetStoppedDevice(action.id); renderDeviceList();
+        deviceActionMessage(`Stopped ${action.name}.`);
+      } else deviceActionMessage(pendingStopMessage(action));
+    } catch { /* Failed confirmation must not erase pending status or claim success. */ }
+  } else {
+    // A fresh explicit refresh acknowledges old success/error/warning messages.
+    // Cached data or a refresh started before/during a newer action cannot clear it.
+    deviceAction = null; deviceActionMessage('');
+  }
+}
+async function handleDeviceStop(id) {
+  if (!canStopDevices || stoppingIds.has(id)) return;
+  const device = allSims.find(s => s.id === id);
+  if (!device || (device.platform === 'android' && !device.id.startsWith('emulator-'))) return;
+  const sharedApp = device.platform === 'ios' ? '\nSimulator may also quit if no iOS devices or windows remain.' : '\nIf normal shutdown stalls, Simwisp may force-stop only this emulator.';
+  if (!window.confirm(`Stop ${device.name}?\nThis shuts down the simulator. Unsaved app state may be lost.${sharedApp}`)) return;
+  stoppingIds.add(id);
+  const action = { id, name: device.name, platform: device.platform, phase: 'stopping' };
+  deviceAction = action; ++simsLoadVersion;
+  deviceActionMessage(`Stopping ${device.name}…`);
+  // Destroy before POST so an intentional stop cannot become a reconnect loop.
+  // Failure leaves a usable list: the owner can reopen a still-running device.
+  removeSimPanel(id);
+  renderDeviceList();
+  try {
+    const result = await stopSim(id);
+    action.warning = result.warning || '';
+    action.phase = result.state === 'pending' ? 'pending' : 'stopped';
+    if (action.phase === 'stopped') forgetStoppedDevice(id);
+    if (deviceAction === action) deviceActionMessage(action.phase === 'pending' ? pendingStopMessage(action) : (result.warning || `Stopped ${device.name}.${result.simulator_quit_requested ? ' Simulator quit requested.' : ''}`), !!result.warning);
+    renderDeviceList();
+    await loadSims({ reconcileAction: false }); // one refresh, never a retained stop/idle poll
+  } catch (error) {
+    action.phase = 'failed';
+    if (deviceAction === action) deviceActionMessage(`Could not stop ${device.name}: ${error.message || 'Unknown error'}. Refresh devices to check its state.`, true);
+  } finally {
+    stoppingIds.delete(id); renderDeviceList();
+    if (document.activeElement === document.body) (deviceList.querySelector('button.device-item:not(:disabled)') || addSimBtn).focus();
+  }
+}
+
 function renderDeviceList() {
   updateKeyboardPlaceholder();
-  $('device-count').textContent = allSims.length;
+  // Even an unrelated/cache discovery must not promote an awaiting-video launch.
+  const readySims = allSims.filter(s => !_pendingBoots.get(s.id)?.awaitingFirstFrame);
+  $('device-count').textContent = readySims.length;
   const filterOn = projFilter.checked;
-  const sims = filterOn ? allSims.filter(s => s.project_app) : allSims;
+  const isReal = s => s.physical === true || (s.platform === 'android' && !s.id.startsWith('emulator-'));
+  // Stable grouping on every render (including cache/filter/refresh); never
+  // mutate discovery order, panel focus or relative order within either group.
+  const sims = (filterOn ? readySims.filter(s => s.project_app) : readySims)
+    .sort((a, b) => Number(isReal(b)) - Number(isReal(a)));
   const adbHint = !hasAdb
     ? '<div class="device-list-hint">🤖 <span>No <code>adb</code> — install Android Studio for Android</span></div>'
     : '';
@@ -441,7 +570,7 @@ function renderDeviceList() {
       <span class="device-icon">${simIcon(b.name)}</span>
       <span class="device-info">
         <span class="device-name">${esc(b.name)}</span>
-        <span class="device-dims">Booting…</span>
+        <span class="device-dims">${b.headless ? 'Headless · ' : ''}Booting…</span>
       </span>
       <span class="add-spinner" style="flex-shrink:0;margin-right:2px"></span>
     </div>`).join('');
@@ -452,21 +581,31 @@ function renderDeviceList() {
     }</div>${adbHint}`;
     return;
   }
-  deviceList.innerHTML = bootingRows + sims.map(s => `
+  const rows = sims.map(s => `
+    <div class="device-row" aria-busy="${stoppingIds.has(s.id)}">
     <button type="button" class="device-item${simPanels.has(s.id) ? ' active' : ''}"
-        aria-pressed="${simPanels.has(s.id)}" title="${esc(s.name)}"
+        aria-pressed="${simPanels.has(s.id)}" title="${esc(s.name)}" ${stoppingIds.has(s.id) ? 'disabled' : ''}
         data-udid="${esc(s.id)}" data-name="${esc(s.name)}"
-        data-platform="${esc(s.platform)}"
+        data-platform="${esc(s.platform)}" data-headless="${s.headless === true}"
         data-w="${s.width}" data-h="${s.height}">
       <span class="device-icon">${simIcon(s.name)}</span>
       <span class="device-info">
         <span class="device-name">${esc(s.name)}</span>
-        <span class="device-dims">${s.platform === 'android' ? 'Android' : 'iOS'} · ${s.width && s.height ? `${s.width} × ${s.height}` : 'Emulator'}</span>
+        <span class="device-dims">${stoppingIds.has(s.id) ? 'Stopping…' : `${s.platform === 'android' ? (s.physical ? 'Android device' : 'Android') : 'iOS'}${s.headless ? ' · Headless' : ''} · ${s.width && s.height ? `${s.width} × ${s.height}` : s.physical ? 'Connected' : 'Emulator'}`}</span>
       </span>
       ${s.project_app ? '<span class="device-badge" title="Project app installed">★</span>' : ''}
       ${simPanels.has(s.id) ? '<span class="device-open-indicator" aria-hidden="true"></span>' : ''}
-    </button>`).join('') + adbHint;
+    </button>
+    ${canStopDevices && !(s.platform === 'android' && !s.id.startsWith('emulator-')) ? `<button type="button" class="device-stop-btn" data-stop-id="${esc(s.id)}" title="${stoppingIds.has(s.id) ? 'Stopping…' : 'Stop simulator'}" aria-label="Stop ${esc(s.name)}" ${stoppingIds.has(s.id) ? 'disabled' : ''}>
+      ${stoppingIds.has(s.id) ? '<span class="add-spinner" aria-hidden="true"></span>' : '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M10 2v7M5 4.5a7 7 0 1 0 10 0"/></svg>'}
+    </button>` : ''}
+    </div>`);
+  const realCount = sims.filter(isReal).length;
+  deviceList.innerHTML = rows.slice(0, realCount).join('') + bootingRows + rows.slice(realCount).join('') + adbHint;
 
+  deviceList.querySelectorAll('button.device-stop-btn').forEach(el => {
+    el.addEventListener('click', () => handleDeviceStop(el.dataset.stopId));
+  });
   deviceList.querySelectorAll('button.device-item').forEach(el => {
     el.addEventListener('click', () =>
       toggleDevice(
@@ -492,9 +631,15 @@ function toggleDevice(udid, name, w, h, platform) {
   closeMobileSidebar();
 }
 
-function addSimPanel(udid, name, w, h, platform) {
-  if (simPanels.has(udid)) { setFocusedPanel(udid); return; }
+function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = false) {
+  if (simPanels.has(udid)) {
+    if (!refreshDevicesOnFirstFrame) { setFocusedPanel(udid); return; }
+    // A previous same-UUID view/decoder must never satisfy the new boot's gate.
+    removeSimPanel(udid, { silent: true });
+  }
 
+  // Headless Android starts with a 920px budget; preserve the existing iOS placeholder.
+  if (!(w > 0 && h > 0)) { w = platform === 'android' ? 414 : 360; h = platform === 'android' ? 920 : 800; }
   // ── Build DOM ──
   const panelEl = document.createElement('div');
   panelEl.className = 'sim-panel';
@@ -522,7 +667,14 @@ function addSimPanel(udid, name, w, h, platform) {
 
   frameEl.append(canvasEl, overlayEl);
 
-  const pillEl = createPill(udid, name, platform);
+  const physical = platform === 'android' && (!udid.startsWith('emulator-') || allSims.find(s => s.id === udid)?.physical === true);
+  const headless = !physical && (_pendingBoots.get(udid)?.headless === true || allSims.find(s => s.id === udid)?.headless === true);
+  panelEl.dataset.headless = String(headless);
+  const pillEl = createPill(udid, name, platform, physical);
+  if (headless && platform === 'ios') {
+    const shake = pillEl.querySelector('[data-action=shake]');
+    shake.title = 'Shake'; shake.setAttribute('aria-label', shake.title);
+  }
   stageEl.appendChild(frameEl);
   panelEl.append(stageEl, pillEl);
 
@@ -536,31 +688,45 @@ function addSimPanel(udid, name, w, h, platform) {
     stream: null, panelEl, stageEl, frameEl, canvasEl, name,
     overlayEl, pillEl, dotEl, statsEl,
     statusEl: pillEl.querySelector('.panel-status'),
-    platform,
-    accessibility: null,
+    platform, physical, headless, refreshDevicesOnFirstFrame,
+    pendingHeadlessBoot: refreshDevicesOnFirstFrame ? _pendingBoots.get(udid) : null,
+    accessibility: null, accessibilityMenu: null, backends: null,
     ro: null, appearMode: 'dark', twoFingerMode: false,
   };
   simPanels.set(udid, panel);
   if (platform === 'android') {
+    const identity = physical ? 'device:' + udid : allSims.find(s => s.id === udid)?.avd || name;
+    panel.backends = new AndroidBackends(pillEl.querySelector('.backend-trigger'), name, identity, choices => panel.stream?.switchBackends(choices), { physical, headless });
     const button = pillEl.querySelector('[data-action="accessibility"]');
-    // Optional assets and pane are created only on an explicit first open.
-    const firstOpen = async () => {
-      if (button.disabled) return;
-      button.disabled = true;
-      try {
-        const { AccessibilityPane, loadAccessibilityStyles } = await import('./accessibility.js');
-        await loadAccessibilityStyles();
+    const speaker = pillEl.querySelector('[data-action="sound"]');
+    if (speaker) panel.sound = new EmulatorSound(speaker, udid, identity);
+    panel.accessibilityMenu = new AndroidAccessibilityMenu(button, {
+      read: () => fetchAndroidAccessibility(udid),
+      write: (setting, enabled) => setAndroidAccessibility(udid, setting, enabled),
+      toggleInspector: async () => {
         if (simPanels.get(udid) !== panel) return;
-        panel.accessibility = new AccessibilityPane(panelEl, button, () => updateStreamVisibility());
-        button.removeEventListener('click', firstOpen);
-        panel.accessibility.setOpen(true);
-      } catch (error) {
-        button.title = 'Accessibility inspector failed to load — retry or reload';
-        console.warn('Simwisp accessibility:', error);
-      } finally { button.disabled = false; }
-    };
-    button.addEventListener('click', firstOpen);
+        const inspectorButton = panel.accessibilityMenu.inspectorButton;
+        if (inspectorButton.disabled) return;
+        inspectorButton.disabled = true;
+        try {
+          // Loading and logcat subscriptions remain exclusive to this action.
+          if (!panel.accessibility) {
+            const { AccessibilityPane, loadAccessibilityStyles } = await import('./accessibility.js');
+            await loadAccessibilityStyles();
+            if (simPanels.get(udid) !== panel) return;
+            panel.accessibility = new AccessibilityPane(panelEl, inspectorButton, () => {
+              panel.accessibilityMenu.setInspectorOpen(panel.accessibility.isOpen);
+              updateStreamVisibility();
+            }, { bindToggle: false, focusTarget: button });
+          }
+          panel.accessibility.setOpen(!panel.accessibility.isOpen);
+        } finally { inspectorButton.disabled = false; }
+      },
+      onError: () => deviceActionMessage('TalkBack inspector could not load; retry.', true),
+    });
   }
+
+  if (platform === 'ios') panel.backends = new IOSCapture(pillEl.querySelector('.backend-trigger'), name, udid, choices => panel.stream?.switchBackends(choices), { headless });
 
   rebuildDividers();
 
@@ -570,16 +736,33 @@ function addSimPanel(udid, name, w, h, platform) {
 
   // ── Stream ──
   panel.stream = new SimStream(udid, canvasEl, {
+    sound: panel.sound,
     fps:     parseInt(fpsSlider.value),
     quality: parseInt(qualSlider.value),
     data_saver: dsBtn.classList.contains('active'),
-    onStatus:            s => updatePanelStatus(udid, s),
-    onFirstFrame:        () => overlayEl.classList.add('hidden'),
+    backends: panel.backends?.choices,
+    onBackends: message => {
+      if (typeof message.headless === 'boolean') {
+        const sim = allSims.find(s => s.id === udid); if (sim) sim.headless = message.headless;
+        synchronizePanelMode(udid,message.headless);
+      }
+      panel.backends?.receive(message);
+    },
+    onStatus:            (s, message) => updatePanelStatus(udid, s, message),
+    onFirstFrame:        () => { overlayEl.classList.add('hidden'); refreshDevicesAfterHeadlessFirstFrame(udid, panel); },
     onOrientationChange: () => sizeFrame(panel),
     onRotateStart:       () => setPanelProgress(udid, 'Rotating…'),
     onRotateEnd:         ok => clearPanelProgress(udid, ok ? null : 'Rotate failed'),
     onStats:             stats => updatePanelStats(udid, stats),
     onAccessibility:     message => panel.accessibility?.receive(message),
+    onStopped:           () => {
+      if (simPanels.get(udid) !== panel) return;
+      removeSimPanel(udid);
+      if (!stoppingIds.has(udid)) {
+        deviceAction = { id: udid, name, platform, phase: 'pending' };
+        deviceActionMessage(`Stop requested for ${name}. Refresh devices to check its state.`);
+      }
+    },
   });
   //panel.stream.updateSettings({ data_saver: dsBtn.classList.contains('active') });
   updateStreamVisibility();
@@ -592,8 +775,17 @@ function addSimPanel(udid, name, w, h, platform) {
 function removeSimPanel(udid, { silent = false } = {}) {
   const panel = simPanels.get(udid);
   if (!panel) return;
+  if (panel.refreshDevicesOnFirstFrame && panel.pendingHeadlessBoot === _pendingBoots.get(udid)) {
+    _pendingBoots.delete(udid); _bootingIds.delete(udid);
+    panel.refreshDevicesOnFirstFrame = false;
+    renderAddList(addSearch.value);
+  }
 
+  metroDiscovery.setActive(udid, false);
+  closeDeviceConsoles(udid);
   panel.accessibility?.setOpen(false);
+  panel.accessibilityMenu?.destroy();
+  panel.backends?.destroy();
   panel.stream?.destroy();
   panel.ro?.disconnect();
   panel.panelEl.remove();
@@ -734,20 +926,25 @@ function updateKeyboardPlaceholder() {
 }
 
 // ── Per-panel status ──────────────────────────────────────────────────────────
-function updatePanelStatus(udid, status) {
+function updatePanelStatus(udid, status, message = null) {
   const panel = simPanels.get(udid);
   if (!panel) return;
   const { dotEl, overlayEl } = panel;
+  panel.metroStreaming = ['connected', 'streaming'].includes(status);
+  metroDiscovery.setActive(udid, panel.metroStreaming);
   const active = !document.hidden && !(isMobileViewport() && termOpen) && ['connected', 'streaming'].includes(status);
   panel.accessibility?.setActive(active);
   if (panel.accessibility?.isOpen) panel.stream?.updateSettings({ accessibility_enabled: active, accessibility_subscription: panel.accessibility.subscription });
-  panel.statusEl.textContent = ({ streaming: 'Live', connected: 'Ready', reconnecting: 'Reconnecting', 'no-frames': 'No frames' })[status] || 'Connecting';
+  panel.statusEl.textContent = status === 'connected' && panel.refreshDevicesOnFirstFrame ? 'Booting…' : ({ streaming: 'Live', connected: 'Ready', reconnecting: 'Reconnecting', 'no-frames': 'No frames', unsupported: 'Unsupported' })[status] || 'Connecting';
   dotEl.className = 'status-dot';
   if (status === 'streaming' || status === 'connected') {
     dotEl.classList.add('connected');
   } else if (status === 'reconnecting') {
     dotEl.classList.add('reconnecting');
     overlayEl.innerHTML = '<span>Reconnecting…</span>';
+    overlayEl.classList.remove('hidden');
+  } else if (status === 'unsupported') {
+    overlayEl.innerHTML = `<span>${esc(message || 'H.264 needs WebCodecs over trusted HTTPS.')}</span>`;
     overlayEl.classList.remove('hidden');
   } else if (status === 'no-frames') {
     overlayEl.classList.remove('hidden');
@@ -778,15 +975,16 @@ function clearPanelProgress(udid, errorMessage = null) {
   }
 }
 
+// Rate labels use SI units: KB=1000 bytes, MB=1000000 bytes.
 function fmtRate(bytesPerSecond) {
-  if (bytesPerSecond >= 1024 * 1024) return `${(bytesPerSecond / 1024 / 1024).toFixed(1)} MB/s`;
-  if (bytesPerSecond >= 1024) return `${Math.round(bytesPerSecond / 1024)} KB/s`;
+  if (bytesPerSecond >= 1000 * 1000) return `${(bytesPerSecond / 1000 / 1000).toFixed(1)} MB/s`;
+  if (bytesPerSecond >= 1000) return `${Math.round(bytesPerSecond / 1000)} KB/s`;
   return `${Math.round(bytesPerSecond)} B/s`;
 }
 
 function fmtRateCompact(bytesPerSecond) {
-  if (bytesPerSecond >= 1024 * 1024) return `${(bytesPerSecond / 1024 / 1024).toFixed(1)}M`;
-  if (bytesPerSecond >= 1024) return `${Math.round(bytesPerSecond / 1024)}K`;
+  if (bytesPerSecond >= 1000 * 1000) return `${(bytesPerSecond / 1000 / 1000).toFixed(1)}M`;
+  if (bytesPerSecond >= 1000) return `${Math.round(bytesPerSecond / 1000)}K`;
   return `${Math.round(bytesPerSecond)}B`;
 }
 
@@ -795,10 +993,11 @@ function updatePanelStats(udid, stats) {
   if (!panel?.statsEl) return;
   const quality = stats.serverQuality ?? parseInt(qualSlider.value);
   const serverFps = stats.serverFps ?? parseInt(fpsSlider.value);
+  const renderedFps = Number.isFinite(stats.fps) ? Math.round(stats.fps) : "—";
   panel.statsEl.textContent = isMobileViewport()
-    ? `${stats.fps}fps ${fmtRateCompact(stats.bps)}`
-    : `${stats.fps} fps · ${fmtRate(stats.bps)} · q${quality}`;
-  panel.statsEl.title = `Rendered ${stats.fps} fps. Server target ${serverFps} fps, quality ${quality}. Avg frame ${Math.round(stats.avgFrame / 1024 || 0)} KB. Dropped ${stats.dropped}.`;
+    ? `${renderedFps}fps ${fmtRateCompact(stats.bps)}`
+    : `${renderedFps} fps · ${fmtRate(stats.bps)} · q${quality}`;
+  panel.statsEl.title = `Rendered ${Number.isFinite(stats.fps) ? stats.fps.toFixed(1) : "—"} fps. H.264 server target ${serverFps} fps; sent ${Number.isFinite(stats.serverSentFps) ? stats.serverSentFps.toFixed(1) : "—"} fps, bitrate quality ${quality}. Avg frame ${Math.round(stats.avgFrame / 1000 || 0)} KB. Dropped ${stats.dropped}. Video receive ${Math.round(stats.bps)} B/s over ${Number.isFinite(stats.intervalSeconds) ? stats.intervalSeconds.toFixed(2) : "—"}s; includes24-byte frame headers, excludes WebSocket/TLS overhead. KB=1000B.`;
 }
 
 function updateStreamVisibility() {
@@ -810,11 +1009,12 @@ function updateStreamVisibility() {
 }
 
 // ── Controls pill (per panel) ─────────────────────────────────────────────────
-function createPill(udid, name, platform) {
+function createPill(udid, name, platform, physical = false) {
   const pill = document.createElement('div');
   pill.className = 'controls-pill';
   pill.innerHTML = `
     <div class="panel-telemetry"><span class="status-dot"></span><span class="panel-status">Connecting</span>
+      ${platform === 'android' ? '<button type="button" class="backend-trigger" title="Android backends" aria-label="Android backends">' + backendIcon + '<span>Backends</span></button>' : platform === 'ios' ? '<button type="button" class="backend-trigger" title="iOS backends" aria-label="iOS backends">' + backendIcon + '<span>Backends</span></button>' : ''}
       <span class="stream-stats" title="Stream stats">— fps · — KB/s</span>
     </div>
     <div class="panel-actions" role="group" aria-label="Simulator controls">
@@ -859,7 +1059,9 @@ function createPill(udid, name, platform) {
     ${udid.startsWith('emulator-')
       ? '<button class="pill-btn" data-action="two-finger" title="TalkBack scroll (ADB swipe)" aria-pressed="false">2F</button>'
       : ''}
-    ${platform === 'android' ? '<button class="pill-btn a11y-toggle" data-action="accessibility" title="TalkBack accessibility inspector" aria-pressed="false" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7" r="1"/><path d="m7 10 5 1 5-1M12 11v4m0 0-3 3m3-3 3 3"/></svg><span>A11y</span></button>' : ''}
+    ${platform === 'android' ? '<button class="pill-btn a11y-toggle" data-action="accessibility" title="Android accessibility" aria-haspopup="dialog" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7" r="1"/><path d="m7 10 5 1 5-1M12 11v4m0 0-3 3m3-3 3 3"/></svg><span>A11y</span></button>' : ''}
+    ${platform === 'android' && !physical && /^emulator-[1-9][0-9]{0,4}$/.test(udid)
+      ? '<button type="button" class="pill-btn sound-trigger" data-action="sound" aria-label="Sound"></button>' : ''}
     <button class="pill-btn" data-action="kbd" title="Keyboard">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <rect x="1" y="5" width="18" height="11" rx="2"/>
@@ -869,20 +1071,26 @@ function createPill(udid, name, platform) {
     <button class="pill-btn" data-action="close" title="Close ${esc(name)}">
       <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
     </button>
+    <button class="pill-btn metro-console-toggle" data-action="metro-console" title="React-Native console" aria-label="React-Native console" aria-pressed="false" hidden style="display:none" tabindex="-1">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3.5" y="3" width="17" height="18" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M7 9l3 3-3 3M12.5 15H17M8 6.5h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
     </div>`;
+  if (physical) pill.querySelectorAll('[data-action="rotate"], [data-action="appear"]').forEach(button => button.remove());
   pill.querySelector('.panel-telemetry').title = name;
   pill.querySelector('.panel-actions').setAttribute('aria-label', name + ' controls');
   pill.querySelectorAll('button').forEach(button => button.setAttribute('aria-label', button.title));
 
   pill.addEventListener('click', e => {
     const btn = e.target.closest('[data-action]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     const action = btn.dataset.action;
     const panel  = simPanels.get(udid);
 
     setFocusedPanel(udid);
+    if (panel?.physical && ['rotate', 'appear'].includes(action)) return;
 
     switch (action) {
+      case 'metro-console': openDeviceConsole(udid).catch(() => deviceActionMessage('Console could not load; retry.', true)); break;
       case 'close': removeSimPanel(udid); break;
       case 'rotate': panel?.stream?.send({ type: 'rotate' }); break;
       case 'home':   panel?.stream?.send({ type: 'home' });   break;
@@ -982,106 +1190,171 @@ let termFontSize = 13;
 try { termFontSize = Math.min(24, Math.max(9, parseInt(localStorage.getItem('termFontSize')) || 13)); } catch {}
 $('font-size-val').textContent = termFontSize;
 
+// Typed developer tabs; PTY controller/protocol remains in terminal.js only.
+const DEV_TABS_KEY = 'simwispDeveloperTabs';
+let developerStyles, consoleModule, consoleLoading, metroDisposed = false, consolesRestored = false;
+let picker = null;
+const METRO_BINDINGS_KEY='simwispMetroBindings';
+let confirmedBindings={};try{const raw=sessionStorage.getItem(METRO_BINDINGS_KEY);if(raw&&raw.length<=65536)confirmedBindings=JSON.parse(raw)||{};}catch{}
+const startupDeveloperState=savedDeveloperTabs();
+const startupActiveDescriptor=startupDeveloperState.tabs?.find(t=>t.id===startupDeveloperState.activeId);
+function restoreActiveDeveloperTab(){const found=termTabs.find(t=>startupActiveDescriptor?.type==='terminal'?t.type==='terminal'&&t.controller?.sessionId===startupActiveDescriptor.sessionId:t.type==='metro-console'&&t.identity===consoleIdentity(startupActiveDescriptor?.deviceId,startupActiveDescriptor?.binding||{}));if(found)activateTermTab(found.id);}
+let pendingTerminalRestore=[];try{pendingTerminalRestore=(JSON.parse(sessionStorage.getItem(TERM_TABS_KEY))||[]).slice(0,8);}catch{}
+const metroDiscovery = new MetroDiscovery(snapshot => {
+  refreshConsoleButtons();
+  for (const tab of termTabs.filter(t => t.type === 'metro-console')) {
+    const target = resolveConsole(tab.binding, snapshot.targets, tab.deviceId);
+    tab.controller?.setTarget(target, snapshot.generation);
+  }
+  if (metroDiscovery.enabled) restoreConsoleTabs();
+});
+function savedDeveloperTabs() {
+  try { const raw = sessionStorage.getItem(DEV_TABS_KEY); if (!raw || raw.length > 65536) return {}; return JSON.parse(raw) || {}; } catch { return {}; }
+}
+function refreshConsoleButtons() {
+  for (const [id,panel] of simPanels) {
+    const b = panel.pillEl.querySelector('[data-action="metro-console"]'); if (!b) continue;
+    const available = metroDiscovery.enabled && metroDiscovery.candidates(id).length > 0;
+    b.hidden = !available; b.style.display = available ? '' : 'none'; b.tabIndex = available ? 0 : -1;
+    const pressed = termTabs.some(t => t.type === 'metro-console' && t.deviceId === id);
+    b.setAttribute('aria-pressed',String(pressed)); b.classList.toggle('active',pressed);
+  }
+  terminalButton.disabled = !terminalEnabled && !termTabs.some(t => t.type === 'metro-console');
+}
 function terminalCapability(enabled) {
   terminalEnabled = !!enabled;
-  terminalButton.disabled = !terminalEnabled;
+  terminalButton.disabled = !terminalEnabled && !termTabs.some(t => t.type === 'metro-console');
   terminalButton.title = terminalEnabled ? 'Open a Mac terminal' : 'Enable Mac terminal access in Simwisp’s menu';
-  if (!terminalEnabled && termTabs.length) {
-    termTabs.forEach(tab => { tab.terminal.destroy(); tab.el.remove(); });
-    termTabs = []; activeTermTabId = null; closeTerminal(); persistTerminalTabs();
-  }
+  if (!terminalEnabled) {pendingTerminalRestore=[];for (const tab of [...termTabs]) if (tab.type === 'terminal') closeTermTab(tab.id);}
+  $('btn-add-term').disabled = !terminalEnabled || termTabs.filter(t=>t.type==='terminal').length >= 8;
 }
 function persistTerminalTabs() {
-  try { sessionStorage.setItem(TERM_TABS_KEY, JSON.stringify(termTabs.map(tab => ({ sessionId: tab.terminal.sessionId, label: tab.label })))); } catch {}
+  try {
+    sessionStorage.setItem(TERM_TABS_KEY, JSON.stringify([...termTabs.filter(t=>t.type==='terminal').map(tab=>({sessionId:tab.controller?.sessionId,label:tab.label})),...pendingTerminalRestore]));
+    sessionStorage.setItem(DEV_TABS_KEY,JSON.stringify({activeId:activeTermTabId,tabs:termTabs.map(tab=>tab.type==='terminal'
+      ? {type:'terminal',id:tab.id,label:tab.label,sessionId:tab.controller?.sessionId}
+      : {type:'metro-console',id:tab.id,label:tab.label,deviceId:tab.deviceId,binding:tab.binding})}));
+  } catch {}
 }
 function activeTerminal() { return termTabs.find(tab => tab.id === activeTermTabId); }
 function updateTerminalStatus() {
   const status = activeTerminal()?.status || 'connecting';
   termStatusDot.className = 'status-dot';
-  if (status === 'connected') termStatusDot.classList.add('connected');
+  if (status === 'connected' || status === 'attached') termStatusDot.classList.add('connected');
   else if (status === 'reconnecting') termStatusDot.classList.add('reconnecting');
-  termStatusDot.title = status; termStatusDot.setAttribute('aria-label', 'Terminal ' + status);
+  termStatusDot.title = status; termStatusDot.setAttribute('aria-label', (activeTerminal()?.type==='metro-console'?'Console ':'Terminal ') + status);
 }
 function renderTermTabs() {
-  termTabsBar.innerHTML = termTabs.map(tab => `<div class="term-tab${tab.id === activeTermTabId ? ' active' : ''}" data-id="${tab.id}" role="tab" tabindex="0" aria-selected="${tab.id === activeTermTabId}"><span class="term-tab-label">${esc(tab.label)}</span><button class="term-tab-close" aria-label="Close ${esc(tab.label)}">✕</button></div>`).join('');
-  termTabsBar.querySelectorAll('.term-tab').forEach(el => {
-    el.addEventListener('click', event => { if (!event.target.closest('.term-tab-close')) activateTermTab(el.dataset.id); });
-    el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateTermTab(el.dataset.id); } });
-    el.querySelector('.term-tab-close').addEventListener('click', () => closeTermTab(el.dataset.id));
-  });
-  $('btn-add-term').disabled = termTabs.length >= 8;
+  termTabsBar.replaceChildren();termTabsBar.setAttribute('role','tablist');termTabsBar.setAttribute('aria-label','Terminal and console tabs');
+  for (const tab of termTabs) {
+    const el=document.createElement('div');el.className='term-tab'+(tab.id===activeTermTabId?' active':'');el.dataset.id=tab.id;el.dataset.type=tab.type;el.id='developer-tab-'+tab.id;el.setAttribute('aria-controls',tab.id);tab.el.setAttribute('aria-labelledby',el.id);el.setAttribute('role','tab');el.tabIndex=0;el.title=tab.label;el.setAttribute('aria-selected',String(tab.id===activeTermTabId));
+    const label=document.createElement('span');label.className='term-tab-label';label.textContent=tab.label;
+    const badge=document.createElement('span');badge.className='term-tab-badge'+(tab.errors?' has-errors':'');badge.textContent=tab.unread?String(tab.unread):'';
+    const close=document.createElement('button');close.className='term-tab-close';close.textContent='✕';close.setAttribute('aria-label','Close '+tab.label);
+    close.addEventListener('click',e=>{e.stopPropagation();closeTermTab(tab.id);});el.append(label,badge,close);
+    el.addEventListener('click',e=>{if(!e.target.closest('.term-tab-close'))activateTermTab(tab.id);});
+    el.addEventListener('keydown',e=>{if(e.target===close)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();activateTermTab(tab.id);}});
+    termTabsBar.append(el);
+  }
+  $('btn-add-term').disabled=!terminalEnabled||termTabs.filter(t=>t.type==='terminal').length>=8;
 }
-function addTermTab(saved = {}) {
-  if (termTabs.length >= 8) return;
-  const id = 'term-' + (++termSerial);
-  const el = document.createElement('div'); el.className = 'term-pane'; el.id = id; termPanesEl.append(el);
-  const tab = { id, label: saved.label || 'Terminal ' + termSerial, terminal: null, el, status: 'connecting' };
-  termTabs.push(tab);
-  tab.terminal = new SimTerminal(el, {
-    sessionId: saved.sessionId || null,
-    onStatus: status => { tab.status = status; if (activeTermTabId === id) updateTerminalStatus(); },
-    onSession: () => persistTerminalTabs(),
-  });
-  tab.terminal.setFontSize(termFontSize);
-  activateTermTab(id); persistTerminalTabs();
+async function ensureDeveloperStyles() {
+  if(!developerStyles) developerStyles=new Promise((resolve,reject)=>{const link=document.createElement('link');link.rel='stylesheet';link.href='/css/terminal.css';link.onload=resolve;link.onerror=()=>{link.remove();developerStyles=null;reject(Error('Developer panel unavailable'));};document.head.append(link);});
+  await developerStyles;
+  if(!terminalResizeObserver){terminalResizeObserver=new ResizeObserver(()=>{if(termOpen)activeTerminal()?.controller.fit();});terminalResizeObserver.observe(termPanesEl);}
 }
+async function ensureTerminal() {
+  if(!terminalEnabled)return false;
+  if(!terminalLoading)terminalLoading=import('./terminal.js').then(async m=>{await m.loadTerminalAssets();SimTerminal=m.SimTerminal;}).catch(()=>{terminalLoading=null;return false;});
+  await terminalLoading;return !!SimTerminal&&terminalEnabled&&!metroDisposed;
+}
+function tabElement(id){const el=document.createElement('div');el.className='term-pane';el.id=id;el.setAttribute('role','tabpanel');termPanesEl.append(el);return el;}
+function addTermTab(saved={}) {
+  if(!terminalEnabled||!SimTerminal||termTabs.filter(t=>t.type==='terminal').length>=8)return;
+  const id='term-'+(++termSerial),el=tabElement(id);
+  const tab={type:'terminal',id,label:saved.label||'Terminal '+termSerial,controller:null,el,status:'connecting'};termTabs.push(tab);
+  tab.controller=new SimTerminal(el,{sessionId:saved.sessionId||null,onStatus:status=>{tab.status=status;if(activeTermTabId===id)updateTerminalStatus();},onSession:()=>persistTerminalTabs(),onLaunch:sessionId=>{
+    if(!terminalEnabled||metroDisposed)return false;
+    const existing=termTabs.find(t=>t.type==='terminal'&&t.controller?.sessionId===sessionId);
+    if(existing){activateTermTab(existing.id);revealDeveloperPanel();return true;}
+    const child=addTermTab({sessionId,label:'Metro'});if(child)revealDeveloperPanel();return !!child;
+  }});
+  tab.controller.setFontSize(termFontSize);activateTermTab(id);persistTerminalTabs();return tab;
+}
+function syncConsoleVisibility(){for(const tab of termTabs)if(tab.type==='metro-console')tab.controller?.setVisible(termOpen&&tab.id===activeTermTabId&&!document.hidden);}
 function activateTermTab(id) {
-  activeTermTabId = id;
-  termTabs.forEach(tab => { tab.el.classList.toggle('active', tab.id === id); tab.el.inert = tab.id !== id; });
-  renderTermTabs(); updateTerminalStatus();
-  if (termOpen) { activeTerminal()?.terminal.fit(); activeTerminal()?.terminal.focus(); }
+  activeTermTabId=id;termTabs.forEach(tab=>{tab.el.classList.toggle('active',tab.id===id);tab.el.inert=tab.id!==id;});
+  syncConsoleVisibility();renderTermTabs();updateTerminalStatus();
+  if(termOpen){activeTerminal()?.controller?.fit();activeTerminal()?.controller?.focus();}persistTerminalTabs();
 }
 function closeTermTab(id) {
-  const index = termTabs.findIndex(tab => tab.id === id); if (index < 0) return;
-  const [tab] = termTabs.splice(index, 1); tab.terminal.destroy(); tab.el.remove();
-  if (!termTabs.length) { activeTermTabId = null; termPinned = false; content.classList.remove('pinned-right'); closeTerminal(); }
-  else if (activeTermTabId === id) activateTermTab(termTabs[Math.max(0, index - 1)].id);
-  renderTermTabs(); persistTerminalTabs(); saveSession();
+  const index=termTabs.findIndex(tab=>tab.id===id);if(index<0)return;const [tab]=termTabs.splice(index,1);tab.controller?.destroy();tab.el.remove();
+  if(!termTabs.length){activeTermTabId=null;termPinned=false;content.classList.remove('pinned-right');closeTerminal();}
+  else if(activeTermTabId===id)activateTermTab(termTabs[Math.max(0,index-1)].id);
+  renderTermTabs();refreshConsoleButtons();persistTerminalTabs();saveSession();
+}
+function closeDeviceConsoles(id){for(const tab of [...termTabs])if(tab.type==='metro-console'&&tab.deviceId===id)closeTermTab(tab.id);if(picker?.deviceId===id)picker.close();}
+function revealDeveloperPanel(){
+  termOpen=true;termPanelEl.hidden=false;termPanelEl.inert=false;termPanelEl.classList.remove('closed');content.classList.add('terminal-open');content.classList.toggle('pinned-right',termPinned);
+  terminalButton.classList.add('active');terminalButton.setAttribute('aria-expanded','true');
+  updateViewportVars();updateStreamVisibility();closeMobileSidebar();syncConsoleVisibility();activeTerminal()?.controller?.fit();activeTerminal()?.controller?.focus();saveSession();
 }
 async function openTerminal() {
-  if (!terminalEnabled) return;
-  if (!SimTerminal) {
-    if (!terminalLoading) terminalLoading = import('./terminal.js').then(async module => {
-      await module.loadTerminalAssets(); SimTerminal = module.SimTerminal;
-      terminalResizeObserver = new ResizeObserver(() => { if (termOpen) activeTerminal()?.terminal.fit(); });
-      terminalResizeObserver.observe(termPanesEl);
-    }).catch(error => { terminalLoading = null; console.warn('Simwisp terminal:', error.message); terminalButton.title = 'Terminal could not load; click to retry'; throw error; });
-    try { await terminalLoading; } catch { return; }
-  }
-  if (!terminalEnabled) return;
-  termOpen = true; termPanelEl.hidden = false; termPanelEl.inert = false; termPanelEl.classList.remove('closed');
-  content.classList.add('terminal-open'); content.classList.toggle('pinned-right', termPinned);
-  terminalButton.classList.add('active'); terminalButton.setAttribute('aria-expanded', 'true');
-  if (!termTabs.length) {
-    let saved = [];
-    try { saved = JSON.parse(sessionStorage.getItem(TERM_TABS_KEY)) || []; } catch {}
-    if (saved.length) saved.slice(0, 8).forEach(addTermTab); else addTermTab();
-  }
-  activeTerminal()?.terminal.reconnect();
-  updateViewportVars(); updateStreamVisibility(); closeMobileSidebar();
-  activeTerminal()?.terminal.fit(); activeTerminal()?.terminal.focus(); saveSession();
+  if(!terminalEnabled&&!termTabs.length)return;await ensureDeveloperStyles();if(metroDisposed)return;
+  if(!termTabs.some(t=>t.type==='terminal')&&terminalEnabled){const saved=pendingTerminalRestore;pendingTerminalRestore=[];if(saved.length||!termTabs.length){if(!await ensureTerminal()){pendingTerminalRestore=saved;return;}if(saved.length)saved.forEach(addTermTab);else addTermTab();}}
+  revealDeveloperPanel();activeTerminal()?.controller?.reconnect();
 }
 function closeTerminal() {
-  termOpen = false; termPanelEl.classList.add('closed'); termPanelEl.hidden = true; termPanelEl.inert = true;
-  content.classList.remove('terminal-open'); content.classList.remove('pinned-right');
-  terminalButton.classList.remove('active'); terminalButton.setAttribute('aria-expanded', 'false');
-  updateViewportVars(); updateStreamVisibility(); saveSession();
+  termOpen=false;termPanelEl.classList.add('closed');termPanelEl.hidden=true;termPanelEl.inert=true;content.classList.remove('terminal-open');content.classList.remove('pinned-right');
+  terminalButton.classList.remove('active');terminalButton.setAttribute('aria-expanded','false');syncConsoleVisibility();updateViewportVars();updateStreamVisibility();saveSession();
 }
-terminalButton.addEventListener('click', () => { if (termOpen) closeTerminal(); else openTerminal(); });
-$('btn-close-term').addEventListener('click', closeTerminal);
-$('btn-add-term').addEventListener('click', () => addTermTab());
-$('btn-pin-term').addEventListener('click', () => {
-  termPinned = !termPinned; content.classList.toggle('pinned-right', termPinned);
-  $('btn-pin-term').classList.toggle('active', termPinned); $('btn-pin-term').setAttribute('aria-pressed', String(termPinned));
-  termPanelEl.style.height = ''; termPanelEl.style.width = ''; updateViewportVars(); saveSession();
-});
-function changeTerminalFont(delta) {
-  termFontSize = Math.min(24, Math.max(9, termFontSize + delta)); $('font-size-val').textContent = termFontSize;
-  termTabs.forEach(tab => tab.terminal.setFontSize(termFontSize));
-  try { localStorage.setItem('termFontSize', termFontSize); } catch {}
+async function ensureConsole(){await ensureDeveloperStyles();if(!consoleLoading)consoleLoading=import('./metro-console.js').then(async m=>{await m.loadConsoleStyles();consoleModule=m;}).catch(e=>{consoleLoading=null;throw e;});await consoleLoading;}
+async function addConsoleTab(deviceId,target,saved=null,confirmed=false) {
+  const panel=simPanels.get(deviceId);if(!panel||!metroDiscovery.enabled||metroDisposed)return;
+  const binding=saved?.binding||{key:target.key,target_id:target.target_id,app_id:target.app_id,endpoint:target.endpoint,confirmed};
+  if(confirmed){const identity=consoleIdentity(deviceId,binding);confirmedBindings[identity]=binding;const keys=Object.keys(confirmedBindings);for(const key of keys.slice(0,Math.max(0,keys.length-64)))delete confirmedBindings[key];try{sessionStorage.setItem(METRO_BINDINGS_KEY,JSON.stringify(confirmedBindings));}catch{}}
+  const identity=consoleIdentity(deviceId,binding);let existing=termTabs.find(t=>t.type==='metro-console'&&t.identity===identity);
+  if(existing){if(!saved&&target){existing.binding=binding;existing.controller.setTarget(target,metroDiscovery.snapshot.generation);}activateTermTab(existing.id);if(!saved)revealDeveloperPanel();return;}
+  if(termTabs.filter(t=>t.type==='metro-console').length>=8){deviceActionMessage('Console limit reached (8 tabs).',true);return;}
+  await ensureConsole();if(metroDisposed||simPanels.get(deviceId)!==panel||!metroDiscovery.enabled)return;
+  existing=termTabs.find(t=>t.type==='metro-console'&&t.identity===identity);if(existing){activateTermTab(existing.id);if(!saved)revealDeveloperPanel();return;}
+  if(termTabs.filter(t=>t.type==='metro-console').length>=8)return;
+  const id='console-'+(++termSerial),el=tabElement(id),appName=target?.app_id||target?.title;
+  const tab={type:'metro-console',id,label:saved?.label||'Console · '+(appName?appName+' · ':'')+panel.name,deviceId,binding,identity,el,controller:null,status:'connecting',unread:0,errors:0};termTabs.push(tab);
+  tab.controller=new consoleModule.MetroConsole(el,{deviceId,binding,onStatus:status=>{tab.status=status;if(activeTermTabId===id)updateTerminalStatus();},onUnread:(unread,errors)=>{tab.unread=unread;tab.errors=errors;const badge=termTabsBar.querySelector('[data-id="'+id+'"] .term-tab-badge');if(badge){badge.textContent=unread?String(unread):'';badge.classList.toggle('has-errors',errors>0);}},requestRefresh:user=>metroDiscovery.refresh(user)});
+  tab.controller.setFontSize(termFontSize);tab.controller.setTarget(resolveConsole(binding,metroDiscovery.snapshot.targets,deviceId),metroDiscovery.snapshot.generation);
+  if(!saved){activateTermTab(id);revealDeveloperPanel();}else{tab.el.inert=true;renderTermTabs();}
+  refreshConsoleButtons();persistTerminalTabs();
 }
-$('btn-font-dec').addEventListener('click', () => changeTerminalFont(-1));
-$('btn-font-inc').addEventListener('click', () => changeTerminalFont(1));
+async function openDeviceConsole(id) {
+  const candidates=metroDiscovery.candidates(id);if(!candidates.length)return;
+  const existing=termTabs.find(t=>t.type==='metro-console'&&t.deviceId===id);
+  if(existing&&candidates.length===1){activateTermTab(existing.id);await ensureDeveloperStyles();revealDeveloperPanel();return;}
+  if(candidates.length===1){const known=confirmedBindings[consoleIdentity(id,candidates[0])];const confirmed=known?.confirmed===true&&resolveConsole(known,candidates,id)===candidates[0];if(!candidates[0].requires_confirmation||confirmed){await addConsoleTab(id,candidates[0],null,confirmed);return;}}
+  await ensureConsole();if(metroDisposed||!simPanels.has(id))return;if(picker)picker.close();
+  const dialog=document.createElement('dialog');dialog.className='metro-picker';dialog.deviceId=id;const previous=document.activeElement;
+  const heading=document.createElement('h2');heading.textContent='Choose React Native target';dialog.append(heading);
+  const hint=document.createElement('p');hint.textContent='Select the app running on this device. No target is attached until you choose.';dialog.append(hint);
+  for(const t of candidates){const b=document.createElement('button');b.className='metro-picker-choice';b.textContent=t.app_id||t.title||'React Native';const detail=document.createElement('small');detail.textContent=[t.device_name||'Device unknown',t.runtime,t.endpoint,termTabs.some(tab=>tab.identity===consoleIdentity(id,t))?'Tab already open':''].filter(Boolean).join(' · ');b.append(detail);b.addEventListener('click',()=>{dialog.close();addConsoleTab(id,t,null,true).catch(()=>deviceActionMessage('Console could not load; retry.',true));});dialog.append(b);}
+  const cancel=document.createElement('button');cancel.className='console-control';cancel.textContent='Cancel';cancel.addEventListener('click',()=>dialog.close());dialog.append(cancel);
+  dialog.addEventListener('close',()=>{if(picker===dialog)picker=null;dialog.remove();if(previous?.isConnected)previous.focus();});document.body.append(dialog);picker=dialog;dialog.showModal();cancel.focus();
+}
+async function restoreConsoleTabs() {
+  if(consolesRestored||metroDisposed||!simPanels.size)return;consolesRestored=true;const saved=savedDeveloperTabs();
+  for(const descriptor of (Array.isArray(saved.tabs)?saved.tabs:[]).filter(t=>t.type==='metro-console').slice(0,8)){
+    if(!simPanels.has(descriptor.deviceId)||typeof descriptor.binding?.endpoint!=='string'||typeof descriptor.binding?.target_id!=='string')continue;
+    const binding={key:String(descriptor.binding.key||'').slice(0,256),app_id:String(descriptor.binding.app_id||'').slice(0,512),target_id:descriptor.binding.target_id.slice(0,256),endpoint:descriptor.binding.endpoint.slice(0,128),confirmed:descriptor.binding.confirmed===true};
+    await addConsoleTab(descriptor.deviceId,resolveConsole(binding,metroDiscovery.snapshot.targets,descriptor.deviceId),{label:String(descriptor.label||'Console · React Native').slice(0,1024),binding});
+  }
+  if(termTabs.length){const descriptor=saved.tabs?.find(s=>s.id===saved.activeId);const active=descriptor?.type==='metro-console'?termTabs.find(t=>t.identity===consoleIdentity(descriptor.deviceId,descriptor.binding)):null;activateTermTab((active||termTabs[0]).id);if(restoreSession()?.termOpen)revealDeveloperPanel();}
+}
+terminalButton.addEventListener('click',()=>{if(termOpen)closeTerminal();else openTerminal();});
+$('btn-close-term').addEventListener('click',closeTerminal);
+$('btn-add-term').addEventListener('click',async()=>{if(await ensureTerminal()){await ensureDeveloperStyles();addTermTab();revealDeveloperPanel();}});
+$('btn-pin-term').addEventListener('click',()=>{termPinned=!termPinned;content.classList.toggle('pinned-right',termPinned);$('btn-pin-term').classList.toggle('active',termPinned);$('btn-pin-term').setAttribute('aria-pressed',String(termPinned));termPanelEl.style.height='';termPanelEl.style.width='';updateViewportVars();saveSession();});
+function changeTerminalFont(delta){termFontSize=Math.min(24,Math.max(9,termFontSize+delta));$('font-size-val').textContent=termFontSize;termTabs.forEach(tab=>tab.controller?.setFontSize(termFontSize));try{localStorage.setItem('termFontSize',termFontSize);}catch{}}
+$('btn-font-dec').addEventListener('click',()=>changeTerminalFont(-1));$('btn-font-inc').addEventListener('click',()=>changeTerminalFont(1));
+document.addEventListener('visibilitychange',syncConsoleVisibility);
 let termDrag = null;
 termResizeHandle.addEventListener('pointerdown', event => {
   event.preventDefault(); termResizeHandle.setPointerCapture(event.pointerId);
@@ -1094,7 +1367,7 @@ termResizeHandle.addEventListener('pointermove', event => {
   updateViewportVars();
 });
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(name => termResizeHandle.addEventListener(name, () => { termDrag = null; }));
-window.addEventListener('pagehide', () => { simPanels.forEach(p => { p.accessibility?.setOpen(false); p.stream?.destroy(); }); persistTerminalTabs(); termTabs.forEach(tab => tab.terminal.destroy({ terminate: false })); });
+window.addEventListener('pagehide', () => { metroDisposed=true;metroDiscovery.destroy();picker?.close();simPanels.forEach(p=>{p.accessibility?.setOpen(false);p.accessibilityMenu?.destroy();p.stream?.destroy();});persistTerminalTabs();termTabs.forEach(tab=>tab.controller?.destroy({terminate:false}));terminalResizeObserver?.disconnect(); });
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 // ── Session persistence ───────────────────────────────────────────────────────
@@ -1118,7 +1391,7 @@ function restoreSession() {
 
 // ── Startup ───────────────────────────────────────────────────────────────────
 const urlUdid = new URLSearchParams(location.search).get('view');
-loadSims().then(() => {
+loadSims().then(async () => {
   if (urlUdid) {
     const sim = allSims.find(s => s.id === urlUdid);
     if (sim) addSimPanel(sim.id, sim.name, sim.width, sim.height, sim.platform);
@@ -1144,5 +1417,6 @@ loadSims().then(() => {
   }
   termPinned = !!s.termPinned;
   $('btn-pin-term').classList.toggle('active', termPinned);
-  if (s.termOpen && terminalEnabled) openTerminal();
+  if(metroDiscovery.enabled)await restoreConsoleTabs();
+  if (s.termOpen && (terminalEnabled||termTabs.length)) {await openTerminal();restoreActiveDeveloperTab();}
 });

@@ -1,11 +1,18 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
+import { serviceBase } from '../ports.mjs';
+import { reportInfo, reviewJSON } from '../report.mjs';
 import fs from 'node:fs';import path from 'node:path';import {spawn,execFileSync} from 'node:child_process';
 const root=process.argv[2];const source=fs.realpathSync(process.cwd());if(!root||process.platform!=='darwin'||typeof WebSocket==='undefined')throw Error('Run on macOS with Node22 and a private output directory');
 if(!fs.existsSync(source+'/Sources/Accessibility.swift'))throw Error('Run from the project root');
-const report={host:execFileSync('/bin/hostname',{encoding:'utf8'}).trim(),canonical:source,fixtures:true,liveAppRestarted:false,checks:[],screenshots:[]};
-const base='http://127.0.0.1:45151';const delay=ms=>new Promise(r=>setTimeout(r,ms));
+const report={...reportInfo('browser-accessibility'),fixtures:true,realADB:process.argv.includes('--real-adb'),liveAppRestarted:false,checks:[],screenshots:[],toolbarGeometry:[]};
+const base=serviceBase;const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const status=async()=>await(await fetch(base+'/fixture/status')).json();
 const profile=path.join(root,'chrome-profile');
-const child=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--force-device-scale-factor=1','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});
+const publicKey=execFileSync('/usr/bin/openssl',['x509','-in',path.join(root,'tls/server.pem'),'-pubkey','-noout']);
+const der=execFileSync('/usr/bin/openssl',['pkey','-pubin','-outform','DER'],{input:publicKey});
+const pin=execFileSync('/usr/bin/openssl',['dgst','-sha256','-binary'],{input:der}).toString('base64');
+report.videoCodec='h264';report.delayedNativeSessionSetup=true;report.tls={fixtureLeafSPKIPin:pin,trustStoreModified:false};
+const child=spawn(chromeExecutable(),['--headless=new',`--ignore-certificate-errors-spki-list=${pin}`,'--disable-gpu','--force-device-scale-factor=1','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});
 let chromeErr='';child.stderr.on('data',b=>chromeErr=(chromeErr+b.toString()).slice(-10000));
 let ws;let seq=0;const pending=new Map();const exceptions=[];
 function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method))},12000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}))});}
@@ -13,6 +20,10 @@ async function evaluate(expression){const r=await cdp('Runtime.evaluate',{expres
 async function wait(expression,ms=4000){const end=Date.now()+ms;while(Date.now()<end){if(await evaluate(expression))return true;await delay(40)}throw Error('UI timeout: '+expression)}
 async function check(name,expression){const value=await evaluate(expression);report.checks.push({name,passed:value===true});if(value!==true)throw Error('FAIL '+name+': '+JSON.stringify(value));}
 async function nativeCheck(name,condition){const value=await condition();report.checks.push({name,passed:value===true});if(value!==true)throw Error('FAIL '+name);}
+async function openInspector(selector = '[data-action="accessibility"]') {
+ await click(selector);
+ await click('.android-accessibility-menu:not([hidden]) [data-action="show-inspector"]');
+}
 async function click(selector){await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);await delay(80)}
 async function pointerClick(selector){
  const p=await evaluate("(()=>{const e=document.querySelector("+JSON.stringify(selector)+"),r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hit:x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&e.contains(document.elementFromPoint(x,y))&&!e.disabled}})()");
@@ -28,7 +39,7 @@ async function closeStreams(){await evaluate(`document.querySelectorAll('[data-a
 const sizeKey='simwispAccessibilitySize.v1.emulator-5554';
 async function geometry(){return evaluate("(()=>{const p=document.querySelector('.accessibility-pane'),b=document.querySelector('.a11y-body'),e=document.querySelector('.a11y-eyebrow'),f=document.querySelector('.device-frame'),c=document.querySelector('canvas'),bs=getComputedStyle(b);return {pane:p.getBoundingClientRect().height,frame:f.getBoundingClientRect().height,frameW:f.getBoundingClientRect().width,lines:(b.clientHeight-parseFloat(bs.paddingTop)-parseFloat(bs.paddingBottom)-e.getBoundingClientRect().height-parseFloat(getComputedStyle(e).marginBottom))/parseFloat(getComputedStyle(document.querySelector('.a11y-speech')).lineHeight),cw:c.width,ch:c.height,inputs:window.__wire.inputs.length,subscription:window.__wire.settings.at(-1).accessibility_subscription}})()")}
 async function speech(value,source='speak'){
- const node={speech:value,speech_source:source,observed_at:new Date().toISOString(),label:'ADHD. Attention-Deficit/Hyperactivity Disorder',role:'ROLE_BUTTON',tooltip:'Opens this decision support tool',package:'guidelines.childrensmercy.com.iguidelines',class:'android.widget.Button',bounds:{left:37,top:451,right:1043,bottom:819,width:1006,height:368},properties:{enabled:'true'},actions:['ACTION_SHOW_ON_SCREEN']};
+ const node={speech:value,speech_source:source,observed_at:new Date().toISOString(),label:'Maps. Long-Distance/Route Planning Tools',role:'ROLE_BUTTON',tooltip:'Opens this route planning guide',package:'com.example.fieldguide.android',class:'android.widget.Button',bounds:{left:37,top:451,right:1043,bottom:819,width:1006,height:368},properties:{enabled:'true'},actions:['ACTION_SHOW_ON_SCREEN']};
  await evaluate("(()=>{const socket=window.__wire.sockets.find(s=>s.readyState===1),subscription=window.__wire.settings.at(-1).accessibility_subscription;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'accessibility_event',subscription,node:"+JSON.stringify(node)+"})}))})()");await delay(50);
 }
 async function resizeKey(key,shift=false){await cdp('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,modifiers:shift?8:0});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,modifiers:shift?8:0});await delay(80)}
@@ -50,12 +61,13 @@ try{
  ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((res,rej)=>{ws.addEventListener('open',res,{once:true});ws.addEventListener('error',rej,{once:true})});
  ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result)}else if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params)});
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');
- await cdp('Network.setCookie',{name:'fixture',value:'paired',url:base,httpOnly:true,sameSite:'Strict'});
- await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`window.__wire={settings:[],inputs:[],acks:0,sockets:[]};const Real=WebSocket;window.WebSocket=class extends Real{constructor(...args){super(...args);window.__wire.sockets.push(this)}send(data){try{const m=JSON.parse(data);if(m.type==='settings'){window.__wire.settings.push(m);if(window.__wire.settings.length>128)window.__wire.settings.shift()}else if(m.type==='frame_ack')window.__wire.acks++;else{window.__wire.inputs.push(m);if(window.__wire.inputs.length>128)window.__wire.inputs.shift()}}catch{}return super.send(data)}};`});
+ await cdp('Network.setCookie',{name:'fixture',value:'paired',url:base,httpOnly:true,sameSite:'Strict',secure:true});
+ await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`window.__video={created:0,closed:0,outputs:0,frameCloses:0,live:0,maxQueue:0,ackBeforeClose:false,packets:0,deltas:0};const RealDecoder=VideoDecoder;window.VideoDecoder=class extends RealDecoder{constructor(init){super({...init,output:f=>{window.__video.outputs++;window.__video.live++;init.output(f)}});window.__video.created++}decode(chunk){super.decode(chunk);window.__video.maxQueue=Math.max(window.__video.maxQueue,this.decodeQueueSize)}close(){window.__video.closed++;super.close()}};const closeFrame=VideoFrame.prototype.close;VideoFrame.prototype.close=function(){window.__video.live--;window.__video.frameCloses++;return closeFrame.call(this)};window.__wire={settings:[],inputs:[],acks:0,feedbacks:0,sockets:[]};window.__feedbackDelay=0;const Real=WebSocket;window.WebSocket=class extends Real{constructor(...args){super(...args);window.__wire.sockets.push(this);this.addEventListener('message',e=>{if(e.data instanceof ArrayBuffer&&e.data.byteLength>=24){const v=new DataView(e.data);if(v.getUint32(0)===0x53575631){window.__video.packets++;if(v.getUint8(4)===0)window.__video.deltas++}}})}send(data){try{const m=JSON.parse(data);if(m.type==='settings'){window.__wire.settings.push(m);if(window.__wire.settings.length>128)window.__wire.settings.shift()}else if(m.type==='frame_ack'){window.__wire.acks++}else if(m.type==='video_feedback'){window.__wire.feedbacks++;if(window.__feedbackDelay){setTimeout(()=>{if(this.readyState===1)Real.prototype.send.call(this,data)},window.__feedbackDelay);return}}else if(!['video_ready','video_keyframe'].includes(m.type)){window.__wire.inputs.push(m);if(window.__wire.inputs.length>128)window.__wire.inputs.shift()}}catch{}return super.send(data)}};`});
  await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({real:false})});
  const sizes=[{name:'desktop',w:1440,h:1000,m:false},{name:'phone',w:390,h:844,m:true},{name:'small-phone',w:320,h:568,m:true},{name:'short-phone',w:375,h:500,m:true},{name:'landscape-phone',w:844,h:390,m:true}];
  for(const size of sizes){
   await navigate(size.w,size.h,size.m);
+  await check(size.name+' real H.264 WebCodecs output over secure HTTPS',"isSecureContext&&location.protocol==='https:'&&window.__video.outputs>0&&window.__video.outputs-window.__video.frameCloses<=1&&window.__video.live<=1&&window.__wire.acks===0&&window.__video.maxQueue<=16&&window.__wire.sockets[0].url.startsWith('wss:')");
 
   await check(size.name+' logo tagline removed',"!document.querySelector('.brand-caption')&&!document.querySelector('.sidebar-logo').textContent.includes('A little closer to your app')");
   await check(size.name+' no bottom bar or Controlling label',"!document.querySelector('#focus-summary')&&!document.querySelector('#bottom-tab-bar')&&!document.querySelector('#tab-terminal')");
@@ -65,10 +77,19 @@ try{
   await check(size.name+' crisp device-wisp logo, not steam',"(()=>{const s=document.querySelector('.brand-mark svg'),b=s.getBBox();return s.getAttribute('viewBox')==='0 0 24 24'&&s.querySelectorAll('path').length===2&&b.x>=0&&b.y>=0&&b.x+b.width<=24&&b.y+b.height<=24&&!s.innerHTML.includes('M6 15c-5-4')&&document.querySelector('.brand-mark').getAttribute('aria-hidden')==='true'})()");
   await check(size.name+' Data saver unchanged without extra separator',"document.querySelector('#ds-btn').textContent.trim()==='Data saver'&&document.querySelector('#ds-btn').closest('.sidebar-settings').nextElementSibling.id==='btn-refresh'&&!document.querySelector('.sidebar-separator')");
   await nativeCheck(size.name+' Appearance bottom and left margins match',async()=>{const m=await appearanceSpacing();return Math.abs(m.left-m.bottom)<.1&&Math.abs(m.measuredLeft-m.measuredBottom)<1.1&&m.pickerVisible});
-  await check(size.name+' focused keyboard placeholder preserved',"document.querySelector('#kbd-input').placeholder==='Send text to Pixel 6 API 36…'");
+  await check(size.name+' focused keyboard placeholder preserved',"document.querySelector('#kbd-input').placeholder==='Send text to Fixture Phone API 36…'");
+  await check(size.name+' unavailable Metro stays hidden and does no discovery',"document.querySelector('[data-action=metro-console]').hidden&&getComputedStyle(document.querySelector('[data-action=metro-console]')).display==='none'&&!performance.getEntriesByType('resource').some(r=>r.name.includes('/api/metro/targets')||r.name.endsWith('/js/metro-console.js'))");
   await check(size.name+' Android has no iOS Shake control',"!document.querySelector('[data-action=shake]')");
-  await check(size.name+' Android controls have the requested order',"[...document.querySelectorAll('.panel-actions button')].map(b=>b.dataset.action).join(',')==='rotate,home,back,app-switcher,menu,appear,two-finger,accessibility,kbd,close'");
-  await check(size.name+' Android controls fit and remain pointer accessible',"(()=>{const p=document.querySelector('.sim-panel').getBoundingClientRect(),a=document.querySelector('.panel-actions').getBoundingClientRect();return a.left>=p.left&&a.right<=p.right&&a.bottom<=innerHeight&&[...document.querySelectorAll('.pill-btn')].every(b=>{const r=b.getBoundingClientRect();return r.width>=32&&r.height>=32&&r.left>=a.left&&r.right<=a.right&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})&&document.documentElement.scrollWidth<=innerWidth+1})()");
+  await check(size.name+' Android controls have the requested order',"[...document.querySelectorAll('.panel-actions button:not([hidden])')].map(b=>b.dataset.action).join(',')==='rotate,home,back,app-switcher,menu,appear,two-finger,accessibility,sound,kbd,close'");
+  await check(size.name+' Android controls fit and remain pointer accessible',"(()=>{const p=document.querySelector('.sim-panel').getBoundingClientRect(),a=document.querySelector('.panel-actions').getBoundingClientRect();return a.left>=p.left&&a.right<=p.right&&a.bottom<=innerHeight&&[...document.querySelectorAll('.pill-btn:not([hidden])')].every(b=>{const r=b.getBoundingClientRect();return r.width>=32&&r.height>=32&&r.left>=a.left&&r.right<=a.right&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})&&document.documentElement.scrollWidth<=innerWidth+1})()");
+  const toolbar=await evaluate("(()=>{const h=s=>document.querySelector(s).getBoundingClientRect().height;return {telemetry:h('.panel-telemetry'),controls:h('.controls-pill'),actions:h('.panel-actions'),backend:h('.backend-trigger')}})()");
+  report.toolbarGeometry.push({viewport:size.name,platform:'android',...toolbar});
+  await nativeCheck(size.name+' Android telemetry matches the compact 15px iOS row',async()=>Math.abs(toolbar.telemetry-15)<.1);
+  await check(size.name+' Backends retains its full 28px hit target without overlapping actions',"(()=>{const b=document.querySelector('.backend-trigger'),r=b.getBoundingClientRect(),p=document.querySelector('.controls-pill').getBoundingClientRect(),a=document.querySelector('.panel-actions').getBoundingClientRect(),x=r.left+r.width/2;return r.height===28&&r.top>=p.top&&r.bottom<a.top&&[r.top+1,r.bottom-1].every(y=>b.contains(document.elementFromPoint(x,y)))})()");
+  await pointerClick('.backend-trigger');
+  await check(size.name+' compact Backends opens without growing the footer',"document.querySelector('.backend-trigger').getAttribute('aria-expanded')==='true'&&!document.querySelector('.backend-popover').hidden&&Math.abs(document.querySelector('.controls-pill').getBoundingClientRect().height-"+toolbar.controls+")<.1");
+  await resizeKey('Escape');
+  await check(size.name+' compact Backends Escape returns keyboard focus',"document.querySelector('.backend-popover').hidden&&document.activeElement===document.querySelector('.backend-trigger')");
   await nativeCheck(size.name+' Android navigation is never sent on startup',async()=>(await status()).sessions.find(s=>s.id==='emulator-5554').inputs===0);
   for(const [action,type,title] of [['back','back','Back'],['app-switcher','app_switcher','App switcher'],['menu','menu','Menu']]){
    const selector='[data-action='+action+']',before=(await status()).sessions.find(s=>s.id==='emulator-5554');
@@ -98,11 +119,11 @@ try{
   await check(size.name+' Android button only',`document.querySelectorAll('[data-action="accessibility"]').length===1`);
   await nativeCheck(size.name+' video without pane never creates reader',async()=>Object.keys((await androidInfo()).reader).length===0);
   await check(size.name+' unopened pane has no JS/CSS load', `!document.querySelector('.accessibility-pane')&&!performance.getEntriesByType('resource').some(r=>r.name.endsWith('/js/accessibility.js')||r.name.endsWith('/css/accessibility.css'))`);
-  await click('[data-action="accessibility"]');
-  await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this decision support tool')`);
-  await check(size.name+' speech only by default',`document.querySelector('.a11y-details').hidden && document.querySelector('.a11y-more').textContent==='More…' && document.querySelector('.a11y-speech').textContent==='ADHD. Attention-Deficit/Hyperactivity Disorder, Button, Opens this decision support tool'`);
+  await openInspector();
+  await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this route planning guide')`);
+  await check(size.name+' speech only by default',`document.querySelector('.a11y-details').hidden && document.querySelector('.a11y-more').textContent==='More…' && document.querySelector('.a11y-speech').textContent==='Maps. Long-Distance/Route Planning Tools, Button, Opens this route planning guide'`);
   await check(size.name+' compact fits full viewport without footer',`(()=>{const p=document.querySelector('.accessibility-pane').getBoundingClientRect(),f=document.querySelector('.device-frame').getBoundingClientRect(),b=document.querySelector('#viewport-area').getBoundingClientRect();return p.top>=f.bottom-1&&p.bottom<=b.bottom+1&&document.documentElement.scrollWidth<=innerWidth+1&&document.documentElement.scrollHeight<=innerHeight+1})()`);
-  await check(size.name+' inspector controls and selectable text', `document.querySelector('[data-action="accessibility"]').getAttribute('aria-controls')===document.querySelector('.accessibility-pane').id&&document.querySelector('.a11y-more').getAttribute('aria-controls')===document.querySelector('.a11y-details').id&&getComputedStyle(document.querySelector('.a11y-details')).userSelect==='text'`);
+  await check(size.name+' inspector controls and selectable text', `document.querySelector('[data-action="accessibility"]').getAttribute('aria-controls')===document.querySelector('.android-accessibility-menu').id&&document.querySelector('[data-action="show-inspector"]').getAttribute('aria-controls')===document.querySelector('.accessibility-pane').id&&document.querySelector('.a11y-more').getAttribute('aria-controls')===document.querySelector('.a11y-details').id&&getComputedStyle(document.querySelector('.a11y-details')).userSelect==='text'`);
 
   await check(size.name+' default speech viewport is three lines',"(()=>{const b=document.querySelector('.a11y-body'),e=document.querySelector('.a11y-eyebrow'),s=getComputedStyle(b),h=b.clientHeight-parseFloat(s.paddingTop)-parseFloat(s.paddingBottom)-e.getBoundingClientRect().height-parseFloat(getComputedStyle(e).marginBottom),line=parseFloat(getComputedStyle(document.querySelector('.a11y-speech')).lineHeight);return Math.abs(h-3*line)<1.1})()");
   await check(size.name+' resize handle is inside top with no layout space',"(()=>{const p=document.querySelector('.accessibility-pane').getBoundingClientRect(),h=document.querySelector('.a11y-resize-handle'),r=h.getBoundingClientRect();return getComputedStyle(h).position==='absolute'&&r.top>=p.top&&r.top<=p.top+2&&r.bottom<p.bottom&&r.left>=p.left&&r.right<=p.right&&h.getAttribute('role')==='separator'&&h.getAttribute('aria-controls')===document.querySelector('.accessibility-pane').id})()");
@@ -114,13 +135,13 @@ try{
   await nativeCheck(size.name+' variable note does not alter pane size',async()=>Math.abs((await geometry()).pane-stable.pane)<1);
   await check(size.name+' new utterance starts at top',"document.querySelector('.a11y-body').scrollTop===0");
   if(size.name==='phone')await shot('phone-fixed-three-lines-long-speech');
-  await speech('ADHD. Attention-Deficit/Hyperactivity Disorder, Button, Opens this decision support tool');
+  await speech('Maps. Long-Distance/Route Planning Tools, Button, Opens this route planning guide');
   await evaluate(`window.__compact=document.querySelector('.device-frame').getBoundingClientRect().height;window.__resolution=[document.querySelector('canvas').width,document.querySelector('canvas').height]`);
   if(['desktop','phone'].includes(size.name))await shot(size.name+'-speech-compact');
   await click('.a11y-more');
   await check(size.name+' More expands BELOW and shrinks sim',`(()=>{const p=document.querySelector('.accessibility-pane').getBoundingClientRect(),f=document.querySelector('.device-frame').getBoundingClientRect();return p.top>=f.bottom-1&&f.height<window.__compact-2&&!document.querySelector('.a11y-details').hidden})()`);
   await check(size.name+' proportional refit keeps canvas resolution',`(()=>{const c=document.querySelector('canvas'),r=document.querySelector('.device-frame').getBoundingClientRect();return c.width===__resolution[0]&&c.height===__resolution[1]&&Math.abs(r.width-r.height*c.width/c.height)<=1.5})()`);
-  await check(size.name+' all sample fields and no Center',`(()=>{const t=document.querySelector('.a11y-details').textContent;return t.includes('ROLE_BUTTON')&&t.includes('Screen bounds')&&t.includes('1006 × 368 px')&&t.includes('guidelines.childrensmercy.com.iguidelines')&&t.includes('ACTION_SHOW_ON_SCREEN')&&!t.includes('Center')})()`);
+  await check(size.name+' all sample fields and no Center',`(()=>{const t=document.querySelector('.a11y-details').textContent;return t.includes('ROLE_BUTTON')&&t.includes('Screen bounds')&&t.includes('1006 × 368 px')&&t.includes('com.example.fieldguide.android')&&t.includes('ACTION_SHOW_ON_SCREEN')&&!t.includes('Center')})()`);
   await check(size.name+' expanded pane is bounded internal scroll',`(()=>{const p=document.querySelector('.accessibility-pane').getBoundingClientRect(),b=document.querySelector('#viewport-area').getBoundingClientRect(),body=document.querySelector('.a11y-body');return p.bottom<=b.bottom+1&&getComputedStyle(body).overflowY==='auto'&&document.documentElement.scrollWidth<=innerWidth+1})()`);
   if(['desktop','phone'].includes(size.name))await shot(size.name+'-speech-expanded');
   await click('.a11y-more');
@@ -133,8 +154,19 @@ try{
   await closeStreams();
  }
 
+ // Delaying cumulative telemetry does not impose a round trip per frame.
+ await navigate(1440,1000,false);await evaluate('window.__feedbackDelay=400');await delay(900);
+ const pacedBefore=(await status()).sessions.find(s=>s.id==='emulator-5554');
+ await delay(1000);const pacedAfter=(await status()).sessions.find(s=>s.id==='emulator-5554');
+ report.independentStreaming={feedbackDelayMS:400,framesInOneSecond:pacedAfter.frames-pacedBefore.frames,realNetworkDelay:false};
+ await nativeCheck('Paced stream continues above45fps with400ms delayed telemetry',async()=>pacedAfter.frames-pacedBefore.frames>=45&&pacedAfter.unreceived_frames<=120);
+ await check('Streaming uses periodic feedback and zero per-frame ACKs','window.__wire.feedbacks>0&&window.__wire.acks===0');
+ await pointerClick('[data-action=home]');
+ await nativeCheck('Input remains independent of delayed video telemetry',async()=>(await status()).sessions.find(s=>s.id==='emulator-5554').last_inputs.at(-1)?.type==='home');
+ await evaluate('window.__feedbackDelay=0');await closeStreams();
+
  // User sizing preferences are local to this private test browser/device.
- await navigate(1440,1000,false);await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await navigate(1440,1000,false);await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  const original=await geometry(),readerBefore=await androidInfo();
  await mouseResize(70);const resized=await geometry();
  await nativeCheck('Mouse grip grows pane and proportionally refits simulator',async()=>Math.abs(resized.pane-original.pane-70)<=2&&resized.frame<original.frame-2&&resized.cw===original.cw&&resized.ch===original.ch&&Math.abs(resized.frameW-resized.frame*resized.cw/resized.ch)<1.5);
@@ -149,9 +181,9 @@ try{
  await click('.a11y-more');const expanded=await geometry();await mouseResize(40);const customExpanded=await geometry();
  await nativeCheck('Expanded mode supports manual resizing',async()=>Math.abs(customExpanded.pane-expanded.pane-40)<2);
  await click('.a11y-more');await nativeCheck('Less restores chosen compact height',async()=>Math.abs((await geometry()).pane-resized.pane)<2);
- await click('.a11y-close');await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await click('.a11y-close');await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  await nativeCheck('Close/reopen remembers compact preference',async()=>Math.abs((await geometry()).pane-resized.pane)<2);
- await closeStreams();await navigate(1440,1000,false);await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await closeStreams();await navigate(1440,1000,false);await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  await nativeCheck('Reload restores saved compact height per device',async()=>Math.abs((await geometry()).pane-resized.pane)<2);
  await click('.a11y-more');await nativeCheck('Reload restores independent expanded height',async()=>Math.abs((await geometry()).pane-customExpanded.pane)<2);
  await cdp('Emulation.setDeviceMetricsOverride',{width:375,height:420,deviceScaleFactor:1,mobile:true});await delay(200);
@@ -160,7 +192,7 @@ try{
  await nativeCheck('Viewport clamp never overwrites saved preferred height',async()=>Math.abs((await geometry()).pane-customExpanded.pane)<2);
  await click('.a11y-more');await shot('desktop-user-resized-pane');
  await closeStreams();await evaluate('localStorage.removeItem('+JSON.stringify(sizeKey)+')');
- await navigate(390,844,true);await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await navigate(390,844,true);await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  const phoneDefault=await geometry();await touchResize(55);const phoneCustom=await geometry();
  await nativeCheck('Touch grip resizes without scrolling workspace or sending input',async()=>Math.abs(phoneCustom.pane-phoneDefault.pane-55)<3&&phoneCustom.inputs===phoneDefault.inputs);
  await touchResize(35,true);await nativeCheck('Cancelled touch restores size and releases drag',async()=>Math.abs((await geometry()).pane-phoneCustom.pane)<2);
@@ -169,14 +201,14 @@ try{
  await nativeCheck('Double-click grip resets chosen compact size',async()=>Math.abs((await geometry()).pane-phoneDefault.pane)<2);
  await shot('phone-fixed-three-lines-grip');
  await closeStreams();await evaluate('localStorage.setItem('+JSON.stringify(sizeKey)+','+JSON.stringify('{"compact":-1,"expanded":999999}')+')');
- await navigate(390,844,true);await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await navigate(390,844,true);await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  await nativeCheck('Invalid stored sizes fall back to default',async()=>Math.abs((await geometry()).pane-phoneDefault.pane)<2);
  await evaluate('(()=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='+JSON.stringify(sizeKey)+')throw new Error("fixture blocked storage");return original.call(this,k,v)}})()');
  await touchResize(30);await nativeCheck('Blocked storage does not break resizing',async()=>Math.abs((await geometry()).pane-phoneDefault.pane-30)<3);
  await closeStreams();await evaluate('localStorage.removeItem('+JSON.stringify(sizeKey)+')');
 
  // Pause, visibility, stale delivery and pointer mapping on a normal phone.
- await navigate(390,844,true);await click('[data-action="accessibility"]');await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this')`);
+ await navigate(390,844,true);await openInspector();await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this')`);
  await evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`);await delay(400);
  await nativeCheck('Hidden document stops native child',async()=>(await androidInfo()).reader.running===false);
  await evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))`);await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this') && document.querySelector('.a11y-status').textContent==='Live'`);
@@ -184,7 +216,7 @@ try{
  const injection=`(()=>{const socket=window.__wire.sockets.find(s=>s.readyState===1);const gen=window.__wire.settings.at(-1).accessibility_subscription;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'accessibility_event',subscription:gen-1,node:{speech:'STALE SHOULD NOT SHOW'}})}));return !document.querySelector('.a11y-speech').textContent.includes('STALE')})()`;
  await check('Old subscription cannot show stale event',injection);
  await check('Device data is text, not executable HTML',`(()=>{const s=window.__wire.sockets.find(s=>s.readyState===1),gen=window.__wire.settings.at(-1).accessibility_subscription;s.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'accessibility_event',subscription:gen,node:{speech:'<img src=x onerror="window.__xss=1">',label:'<script>alert(1)</script>',properties:{enabled:'true'},actions:['ACTION_CLICK']}})}));return document.querySelector('.a11y-speech').textContent.startsWith('<img')&&!document.querySelector('.accessibility-pane img')&&!window.__xss})()`);
- await click('.a11y-close');await click('[data-action="accessibility"]');await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this')`);await click('.a11y-more');
+ await click('.a11y-close');await openInspector();await wait(`document.querySelector('.a11y-speech').textContent.includes('Opens this')`);await click('.a11y-more');
  const point=await evaluate(`(()=>{const r=document.querySelector('canvas').getBoundingClientRect();return {x:r.left+r.width*.5,y:r.top+r.height*.5}})()`);
  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:point.x,y:point.y,button:'left',clickCount:1});await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x,y:point.y,button:'left',clickCount:1});
  await check('Shrunk sim preserves normalized pointer mapping',`window.__wire.inputs.some(m=>['touch_down','tap'].includes(m.type)&&Math.abs(m.x-.5)<.03&&Math.abs(m.y-.5)<.03)`);
@@ -207,8 +239,9 @@ try{
   await check(size.name+' Back and Menu stay absent on iOS',"!document.querySelector('[data-action=back]')&&!document.querySelector('[data-action=menu]')");
   await check(size.name+' Shake immediately follows Home only on iOS',"(()=>{const b=document.querySelector('[data-action=shake]');return document.querySelectorAll('[data-action=shake]').length===1&&b.previousElementSibling.dataset.action==='home'&&b.nextElementSibling.dataset.action==='app-switcher'&&!document.querySelector('[data-action=accessibility]')})()");
   await check(size.name+' Shake icon is bounded, decorative and named',"(()=>{const b=document.querySelector('[data-action=shake]'),s=b.querySelector('svg'),r=s.getBBox();return b.title==='Shake (Control–Command–Z)'&&b.getAttribute('aria-label')===b.title&&s.getAttribute('aria-hidden')==='true'&&s.getAttribute('viewBox')==='0 0 20 20'&&r.x>=.8&&r.y>=.8&&r.x+r.width<=19.2&&r.y+r.height<=19.2})()");
-  await check(size.name+' all bottom buttons fit and accept pointer input',"(()=>{const p=document.querySelector('.sim-panel').getBoundingClientRect(),a=document.querySelector('.panel-actions').getBoundingClientRect();return a.left>=p.left&&a.right<=p.right&&a.bottom<=innerHeight&&[...document.querySelectorAll('.pill-btn')].every(b=>{const r=b.getBoundingClientRect();return r.width>=32&&r.height>=32&&r.left>=a.left&&r.right<=a.right&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})&&document.documentElement.scrollWidth<=innerWidth+1})()");
-  await check(size.name+' existing iOS controls retain their order',"[...document.querySelectorAll('.panel-actions button')].map(b=>b.dataset.action).join(',')==='rotate,home,shake,app-switcher,appear,kbd,close'");
+  await check(size.name+' all bottom buttons fit and accept pointer input',"(()=>{const p=document.querySelector('.sim-panel').getBoundingClientRect(),a=document.querySelector('.panel-actions').getBoundingClientRect();return a.left>=p.left&&a.right<=p.right&&a.bottom<=innerHeight&&[...document.querySelectorAll('.pill-btn:not([hidden])')].every(b=>{const r=b.getBoundingClientRect();return r.width>=32&&r.height>=32&&r.left>=a.left&&r.right<=a.right&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})&&document.documentElement.scrollWidth<=innerWidth+1})()");
+  await check(size.name+' existing iOS controls retain their order',"[...document.querySelectorAll('.panel-actions button:not([hidden])')].map(b=>b.dataset.action).join(',')==='rotate,home,shake,app-switcher,appear,kbd,close'");
+  await check(size.name+' iOS telemetry remains the compact 15px reference',"Math.abs(document.querySelector('.panel-telemetry').getBoundingClientRect().height-15)<.1");
   await nativeCheck(size.name+' Shake is never sent on startup',async()=>(await iosInfo()).inputs===0);
   const before=await iosInfo();await pointerClick('[data-action=shake]');
   await nativeCheck(size.name+' pointer sends exactly one Shake on the iOS socket',async()=>{const s=await iosInfo();return s.inputs===before.inputs+1&&JSON.stringify(s.last_inputs.at(-1))==='{"type":"shake"}'});
@@ -256,6 +289,14 @@ try{
  await navigate(1440,1000,false);
  await click('.device-item[data-udid="ios-fixture"]');await wait("document.querySelectorAll('.sim-panel').length===2&&document.querySelector('.sim-panel[data-udid=ios-fixture] .panel-status').textContent==='Live'");
  await pointerClick('.sim-panel[data-udid="emulator-5554"] [data-action=home]');
+ for(const theme of ['light','dark']){
+  await click('[data-theme-choice='+theme+']');await wait("document.documentElement.dataset.theme==='"+theme+"'");
+  const bars=await evaluate("[...document.querySelectorAll('.sim-panel')].map(p=>({id:p.dataset.udid,controls:p.querySelector('.controls-pill').getBoundingClientRect().height,telemetry:p.querySelector('.panel-telemetry').getBoundingClientRect().height,actions:p.querySelector('.panel-actions').getBoundingClientRect().height}))");
+  report.toolbarGeometry.push({viewport:'mixed-desktop',theme,bars});
+  await nativeCheck(theme+' mixed desktop Android footer matches iOS height',async()=>bars.length===2&&Math.abs(bars[0].controls-bars[1].controls)<.1&&Math.abs(bars[0].telemetry-bars[1].telemetry)<.1&&Math.abs(bars[0].actions-bars[1].actions)<.1);
+  await shot('desktop-matched-footer-'+theme);
+ }
+ await click('[data-theme-choice=light]');
  const mixedBefore=await status(),androidBefore=mixedBefore.sessions.find(s=>s.id==='emulator-5554');
  await pointerClick('.sim-panel[data-udid="ios-fixture"] [data-action=shake]');
  await nativeCheck('Mixed panels send Shake only to iOS despite prior Android focus',async()=>{const s=await status(),a=s.sessions.find(p=>p.id==='emulator-5554'),i=s.sessions.find(p=>p.id==='ios-fixture');return a.inputs===androidBefore.inputs&&i.inputs===1&&i.last_inputs[0].type==='shake'});
@@ -300,36 +341,40 @@ try{
  await shot('desktop-two-android-controls');await closeStreams();
  if(process.argv.includes('--real-adb')) {
  // Real ADB compatibility check: only after the actual frontend pane opens.
- await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({real:true})});
+ const mode=await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({real:true})});
+ await nativeCheck('Real ADB requires explicit fixture opt-in',async()=>mode.ok&&(await status()).real_adb===true);
  await navigate(390,844,true);await nativeCheck('Real ADB mode still has no reader while pane closed',async()=>Object.keys((await androidInfo()).reader).length===0);
- await click('[data-action="accessibility"]');await delay(1200);const actual=await androidInfo();
+ await openInspector();await delay(1200);const actual=await androidInfo();
  await nativeCheck('Real ADB fresh cursor accepted and child listening',async()=>actual.reader.running===true&&actual.state==='listening');
  report.realADB={childWasRunning:actual.reader.running,linesRead:actual.reader.lines,bytesRead:actual.reader.bytes,actualSpeechObserved:await evaluate(`document.querySelector('.a11y-status').textContent==='Live'`),navigationInjected:false};
  await click('.a11y-close');await delay(400);const realOff=await androidInfo();
  await nativeCheck('Real ADB child terminated on pane close while video continues',async()=>realOff.reader.running===false);
  await delay(200);await nativeCheck('Real ADB counters frozen after close',async()=>{const r=(await androidInfo()).reader;return r.lines===realOff.reader.lines&&r.bytes===realOff.reader.bytes});
  await closeStreams();
-
+ } else {
+ const denied=await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({real:true})});
+ await nativeCheck('Ordinary fixtures refuse real ADB',async()=>denied.status===403&&(await status()).real_adb===false);
  }
  await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({real:false})});
  await navigate(1440,1000,false);
  // Event-only reconnect restores opt-in only while the real pane remains open.
- await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  await evaluate("window.__wire.sockets.find(s=>s.readyState===1).close()");await delay(400);
  await nativeCheck('Socket disconnect tears down reader',async()=>(await status()).sessions.length===0);
  await wait("document.querySelector('.a11y-status').textContent==='Live' && document.querySelector('.panel-status').textContent==='Live'",6000);
  await nativeCheck('Open pane explicitly resubscribes after reconnect',async()=>(await androidInfo()).reader.running===true);
  await click('.a11y-close');await delay(300);
  await evaluate("window.__wire.sockets.find(s=>s.readyState===1).close()");
+ await wait("document.querySelector('.panel-status').textContent==='Reconnecting'");
  await wait("document.querySelector('.panel-status').textContent==='Live'",6000);
  await nativeCheck('Closed pane reconnect never allocates reader',async()=>Object.keys((await androidInfo()).reader).length===0);
  const fps=[];
  async function sample(mode){const start=(await status()).sessions.find(s=>s.id==='emulator-5554').frames,at=performance.now();await delay(2500);const end=(await status()).sessions.find(s=>s.id==='emulator-5554').frames;fps.push({mode,fps:(end-start)*1000/(performance.now()-at)});}
- await sample('pane closed');await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");await sample('pane open, event-driven idle reader');await click('.a11y-close');await sample('pane closed again');
+ await sample('pane closed');await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");await sample('pane open, event-driven idle reader');await click('.a11y-close');await sample('pane closed again');
  report.fixtureFPS=fps;
- await nativeCheck('Fixture JPEG/ACK path stays above 50 FPS',async()=>fps.every(s=>s.fps>50));
+ await nativeCheck('Fixture H.264/WebCodecs/presentation-ACK path stays above 50 FPS',async()=>fps.every(s=>s.fps>50));
  await nativeCheck('Idle inspector does not reduce fixture FPS by 10%',async()=>fps[1].fps/fps[0].fps>.9);
- await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");await click('.a11y-more');
+ await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");await click('.a11y-more');
  await evaluate("document.documentElement.dataset.theme='dark'");await shot('desktop-dark-expanded');
  await check('Dark theme inspector uses theme colors',"getComputedStyle(document.querySelector('.accessibility-pane')).backgroundColor!== 'rgb(255, 255, 255)'");
  await evaluate("window.__wire.sockets.find(s=>s.readyState===1).send(JSON.stringify({type:'settings',stream_paused:true}))");await delay(150);
@@ -341,7 +386,7 @@ try{
  await evaluate("document.querySelector('.device-item[data-udid=\"ios-fixture\"]')?.click()");
  await wait("document.querySelectorAll('.sim-panel').length===2");
  await check('Multi-device accessibility toggle belongs only to Android',"document.querySelectorAll('[data-action=\"accessibility\"]').length===1&&document.querySelectorAll('.accessibility-pane').length===0");
- await click('[data-action="accessibility"]');await wait("document.querySelector('.a11y-status').textContent==='Live'");
+ await openInspector();await wait("document.querySelector('.a11y-status').textContent==='Live'");
  await check('Android pane does not resize or cover iOS neighbor',"(()=>{const a=document.querySelector('.accessibility-pane').getBoundingClientRect(),i=document.querySelector('.sim-panel[data-udid=\"ios-fixture\"] .device-frame').getBoundingClientRect();return a.right<=i.left||a.left>=i.right})()");
  await closeStreams();
 
@@ -371,7 +416,7 @@ try{
   await wait("!!document.querySelector('.sim-panel')&&!document.querySelector('#terminal-panel').hidden&&document.querySelector('#term-status-dot').title==='connected'&&document.querySelector('.xterm-rows').textContent.includes('Fixture terminal output')");
   await check(size.name+' reload automatically restores open terminal and saved session',"document.querySelector('#btn-terminal').getAttribute('aria-expanded')==='true'&&document.querySelectorAll('.term-tab').length===1&&window.__wire.sockets.some(s=>s.url.includes('/ws/pty')&&s.url.includes("+JSON.stringify(savedID)+"))");
   await check(size.name+' reload preserves pin preference',"document.querySelector('#content').classList.contains('pinned-right')==="+(!size.m));
-  await nativeCheck(size.name+' automatic restore remains terminal-only demand',async()=>{const s=await status();return s.terminal.active===1&&s.terminal.starts===terminalBefore.starts+2&&Object.keys(s.sessions[0].accessibility.reader).length===0});
+  await nativeCheck(size.name+' automatic restore remains terminal-only demand',async()=>{const s=await status();return s.terminal.active===1&&s.terminal.starts===terminalBefore.starts+2&&s.sessions.every(session=>Object.keys(session.accessibility.reader).length===0)});
   await shot(size.name+'-terminal-reloaded');
   await click('#btn-close-term');
   const collapsedID=await evaluate("JSON.parse(sessionStorage.getItem('simwispTerminalTabs'))[0].sessionId");
@@ -387,18 +432,18 @@ try{
  }
  await fetch(base+'/fixture/mode',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({terminal:false})});
 
+ await check('Dependent H.264 access units decode with bounded queue and zero frame ACKs',"window.__video.deltas>0&&window.__video.outputs>10&&window.__video.maxQueue<=16&&window.__wire.acks===0");
+ await check('Final stream close releases all decoders and output frames',"window.__video.closed===window.__video.created&&window.__video.live===0&&window.__video.frameCloses===window.__video.outputs");
+ report.webCodecs=await evaluate('window.__video');
  report.browserExceptions=exceptions.length;report.passed=report.checks.every(c=>c.passed)&&exceptions.length===0;
  if(!report.passed)throw Error('Browser exception or assertion failure');
- fs.writeFileSync(path.join(root,'browser-review.json'),JSON.stringify(report,null,2)+'\n');
+ fs.writeFileSync(path.join(root,'browser-review.json'),reviewJSON(report, root)+'\n');
  console.log(`${report.checks.length} remote browser/native-demand checks passed. Real ADB ${JSON.stringify(report.realADB)}. Screenshots ${report.screenshots.join(', ')}`);
-} catch(error){report.error=String(error);fs.writeFileSync(path.join(root,'browser-review-failed.json'),JSON.stringify(report,null,2)+'\n');throw error}
+} catch(error){report.error=String(error);fs.writeFileSync(path.join(root,'browser-review-failed.json'),reviewJSON(report, root)+'\n');throw error}
 finally{
  try { if(ws?.readyState===1)await cdp('Browser.close') } catch{}
  if(ws)ws.close();for(const p of pending.values())clearTimeout(p.timer);
- const ended=new Promise(r=>child.once('exit',r));
- try{process.kill(-child.pid,'SIGTERM')}catch{}
- await Promise.race([ended,delay(1500)]);
- try{process.kill(-child.pid,'SIGKILL')}catch{}
+ await stopChrome(child);
  await delay(300);
  fs.rmSync(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
 }
