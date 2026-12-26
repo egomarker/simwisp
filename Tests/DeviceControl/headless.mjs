@@ -2,7 +2,7 @@
 export async function reviewHeadless({navigate,request,json,post,state,until,delay,click,pointer,wait,check,assert,evaluate,cdp,sidebar,shot,closePanels,reset,setAccept}) {
  const a='00000000-0000-4000-8000-000000000001',b='00000000-0000-4000-8000-000000000002';
  const selected=id=>`.add-device-item[data-id="${id}"]`,panel=id=>`.sim-panel[data-udid="${id}"]`,stop=id=>`[data-stop-id="${id}"]`;
- const pref='simwisp.ios-capture.v1:'+encodeURIComponent(b),scale='simwisp.ios-scaling.v1:'+encodeURIComponent(b),androidPref='simwisp.android-backends.v1:Pixel_6_API_36';
+ const pref='simwisp.ios-capture.v1:'+encodeURIComponent(b),scale='simwisp.ios-scaling.v1:'+encodeURIComponent(b),androidPref='simwisp.android-backends.v1:Fixture_Phone_API_36';
  const ss=()=>json('/api/sessions');
  const active=async(id,kind)=>until(async()=>{const s=(await ss()).find(x=>x.id===id);return s?.frames>5&&s.state==='Streaming'&&(!kind||s.capture_counters?.source_mode===kind)},12000);
  async function openAdd(id){await sidebar();await click('#add-sim-btn');await wait(`!!document.querySelector(${JSON.stringify(selected(id))})`);}
@@ -15,7 +15,7 @@ export async function reviewHeadless({navigate,request,json,post,state,until,del
  for(const body of ['[]','null','{','{"mode":true}','{"mode":1}','{"mode":null}','{"mode":"HEADLESS"}','{"mode":"bad"}']){
   const r=await request('/api/boot/'+b,{method:'POST',headers:{'content-type':'application/json'},body});assert('Invalid launch object rejected: '+body,r.status===400);
  }
- for(const mode of ['bad',true,1,null])assert('Android invalid mode rejected before launch '+mode,(await post('/api/boot-avd',{avd:'Pixel_6_API_36',mode})).status===400);
+ for(const mode of ['bad',true,1,null])assert('Android invalid mode rejected before launch '+mode,(await post('/api/boot-avd',{avd:'Fixture_Phone_API_36',mode})).status===400);
  assert('Invalid launch requests invoke no command/window effect',(await state()).commands.length===rejectedBefore);
  let denied=await request('/api/boot/'+b,{method:'POST',headers:{cookie:''},body:'{"mode":"headless"}'});assert('Unpaired headless launch denied',denied.status===401);
  denied=await request('/api/boot/'+b,{method:'POST',headers:{origin:'https://evil.example'},body:'{"mode":"headless"}'});assert('Cross-origin headless launch denied',denied.status===403);
@@ -64,11 +64,11 @@ export async function reviewHeadless({navigate,request,json,post,state,until,del
  // Headless Android: actual synthetic RGBA → production Raw → VT → WebCodecs.
  assert('Fixture first Android stops before headless launch',(await post('/api/stop/emulator-5554')).status===200);await click('#btn-refresh');await wait("!document.querySelector('[data-stop-id=emulator-5554]')");
  await evaluate(`localStorage.setItem(${JSON.stringify(androidPref)},JSON.stringify({capture:'current',input:'current',scaling:'1'}))`);
- await launch('Pixel_6_API_36','headless');await active('emulator-5554','emulator_host_rgba_stream');
+ await launch('Fixture_Phone_API_36','headless');await active('emulator-5554','emulator_host_rgba_stream');
  await check('Headless Android chooses Raw without rewriting saved default',`document.querySelector('.sim-panel[data-udid=emulator-5554]').dataset.headless==='true'&&JSON.parse(localStorage.getItem(${JSON.stringify(androidPref)})).capture==='current'&&window.__wire.sockets.some(s=>s.url.includes('/ws/emulator-5554')&&s.url.includes('capture_backend=raw'))`);
  await click(panel('emulator-5554')+' .backend-trigger');await check('Headless Android offers only window-independent captures',"!document.querySelector('.backend-popover:not(.ios-capture-popover) [data-kind=capture][data-choice=current]')&&!document.querySelector('.backend-popover:not(.ios-capture-popover) [data-kind=capture][data-choice=auto]')");await click('.backend-popover:not(.ios-capture-popover) .backend-close');await shot('headless-android-raw');
  await stopUI('emulator-5554');st=await state();assert('Headless Android Stop kills only its serial and leaves other emulator',st.states['emulator-5554']==='Shutdown'&&st.states['emulator-5556']==='Booted'&&st.events.filter(e=>e.event==='adb_kill'&&e.id==='emulator-5554').length===2);
- await launch('Pixel_6_API_36','windowed');await until(async()=>(await ss()).find(s=>s.id==='emulator-5554')?.frames>5,12000);
+ await launch('Fixture_Phone_API_36','windowed');await until(async()=>(await ss()).find(s=>s.id==='emulator-5554')?.frames>5,12000);
  await check('Windowed Android keeps saved Mac-window capture',"document.querySelector('.sim-panel[data-udid=emulator-5554]').dataset.headless==='false'&&window.__wire.sockets.filter(s=>s.url.includes('/ws/emulator-5554')).at(-1).url.includes('capture_backend=current')");await stopUI('emulator-5554');
  // An unrelated emulator appearing first cannot steal another AVD's panel.
  await post('/api/stop/emulator-5556');await click('#btn-refresh');await wait("!document.querySelector('[data-stop-id=emulator-5556]')");

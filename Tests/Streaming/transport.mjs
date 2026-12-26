@@ -1,9 +1,10 @@
+import { serviceBase, servicePort } from '../ports.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
 
-const root = process.argv[2], base = 'https://127.0.0.1:45151';
+const root = process.argv[2], base = serviceBase;
 if (!root || process.platform !== 'darwin') throw Error('Run via the isolated macOS browser fixture');
 const report = { passed: false, checks: [], nativeTLSTransport: true, realCapture: false, realInput: false, realNetworkDelay: false };
 const owned = [], intervals = new Set(), delayed = new Set();
@@ -16,7 +17,7 @@ async function wait(predicate, ms = 4500) {
   throw Error('Timed out waiting for fixture state');
 }
 function openStream(id) {
-  const socket = tls.connect({ host: '127.0.0.1', port: 45151, servername: 'localhost', ca: fs.readFileSync(path.join(root, 'tls/root.pem')) });
+  const socket = tls.connect({ host: '127.0.0.1', port: servicePort, servername: 'localhost', ca: fs.readFileSync(path.join(root, 'tls/root.pem')) });
   let buffer = Buffer.alloc(0), upgraded = false, readyResolve, readyReject;
   const c = { id, socket, packets: 0, latest: null, error: null, paused: false, ready: new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; }) };
   owned.push(c);
@@ -28,7 +29,7 @@ function openStream(id) {
     if (!socket.destroyed) socket.write(Buffer.concat([head, mask, encoded]));
   }
   c.send = send;
-  socket.once('secureConnect', () => socket.write(`GET /ws/${id} HTTP/1.1\r\nHost: 127.0.0.1:45151\r\nOrigin: ${base}\r\nCookie: fixture=paired\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\n\r\n`));
+  socket.once('secureConnect', () => socket.write(`GET /ws/${id} HTTP/1.1\r\nHost: 127.0.0.1:${servicePort}\r\nOrigin: ${base}\r\nCookie: fixture=paired\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\n\r\n`));
   socket.on('error', error => { c.error = error.message; readyReject(error); });
   socket.on('data', data => {
     try {

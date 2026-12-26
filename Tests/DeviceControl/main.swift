@@ -303,9 +303,9 @@ for mode in [DeviceLaunchMode.windowed, .headless] {
     if mode == .windowed { expect(commands.last == ["/usr/bin/open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", a], "windowed Run retains selected Simulator-window opening") }
     expect(spawned.isEmpty, "iOS never launches Android")
     commands = []
-    try control.boot("Pixel_6_API_36", platform: "android", mode: mode, emulator: "/fixture/emulator")
+    try control.boot("Fixture_Phone_API_36", platform: "android", mode: mode, emulator: "/fixture/emulator")
     expect(commands.isEmpty, "Android launch issues no simctl or host input")
-    expect(spawned == [["/usr/bin/env", "ANDROID_EMU_ENABLE_CRASH_REPORTING=0", "/usr/bin/nohup", "/fixture/emulator", "-avd", "Pixel_6_API_36"] + (mode == .headless ? ["-no-window", "-no-boot-anim", "-gpu", "host"] : ["-no-snapshot-load"])], "Android launch disables crash reporting in child and preserves mode-specific args")
+    expect(spawned == [["/usr/bin/env", "ANDROID_EMU_ENABLE_CRASH_REPORTING=0", "/usr/bin/nohup", "/fixture/emulator", "-avd", "Fixture_Phone_API_36"] + (mode == .headless ? ["-no-window", "-no-boot-anim", "-gpu", "host"] : ["-no-snapshot-load"])], "Android launch disables crash reporting in child and preserves mode-specific args")
 }
 do {
     var calls = 0
@@ -319,9 +319,9 @@ let launchChecks = checks - launchStart
 // The real regression: ADB acknowledges "emu kill" but the host emulator
 // remains alive. Every process/command/signal effect below is inert.
 let fallbackStart = checks
-let fallbackDevice = Device(id: "emulator-5554", name: "Pixel 6 API 36", platform: "android", width: 0, height: 0, avd: "Pixel_6_API_36")
+let fallbackDevice = Device(id: "emulator-5554", name: "Fixture Phone API 36", platform: "android", width: 0, height: 0, avd: "Fixture_Phone_API_36")
 let fixtureEmulator = "/fixture/sdk/emulator/emulator"
-func emulatorProcess(pid: pid_t = 4242, start: UInt64 = 100, uid: uid_t = geteuid(), executable: String = "/fixture/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless", args: [String] = ["emulator", "-avd", "Pixel_6_API_36", "-no-window"]) -> AndroidEmulatorProcess {
+func emulatorProcess(pid: pid_t = 4242, start: UInt64 = 100, uid: uid_t = geteuid(), executable: String = "/fixture/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless", args: [String] = ["emulator", "-avd", "Fixture_Phone_API_36", "-no-window"]) -> AndroidEmulatorProcess {
     AndroidEmulatorProcess(pid: pid, uid: uid, startSeconds: start, startMicroseconds: 42, executable: executable, arguments: args)
 }
 func hungEmulator() -> World {
@@ -396,7 +396,7 @@ for malformed in ["p4242\nn127.0.0.1:5554\np4243\nn[::1]:5554", "p4242\nn127.0.0
     do { _ = try NativeAndroidEmulatorProcess.listeningPID(malformed, port: 5554); expect(false, "ambiguous/malformed console owner") } catch { expect(true, "unsafe console owner refused") }
 }
 expect(NativeAndroidEmulatorProcess.matches(emulatorProcess(), device: fallbackDevice, emulator: fixtureEmulator), "exact configured-SDK qemu/AVD/user accepted")
-for bad in [emulatorProcess(uid: geteuid() + 1), emulatorProcess(executable: "/other/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless"), emulatorProcess(executable: "/fixture/sdk/emulator/crashpad_handler"), emulatorProcess(executable: "/fixture/sdk/platform-tools/adb"), emulatorProcess(args: ["qemu", "-avd", "Pixel_6_API_360"]), emulatorProcess(args: ["qemu", "-avd", "Pixel_6_API_36", "-avd", "Other"]), emulatorProcess(args: ["qemu", "-avd"])] {
+for bad in [emulatorProcess(uid: geteuid() + 1), emulatorProcess(executable: "/other/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless"), emulatorProcess(executable: "/fixture/sdk/emulator/crashpad_handler"), emulatorProcess(executable: "/fixture/sdk/platform-tools/adb"), emulatorProcess(args: ["qemu", "-avd", "Fixture_Phone_API_360"]), emulatorProcess(args: ["qemu", "-avd", "Fixture_Phone_API_36", "-avd", "Other"]), emulatorProcess(args: ["qemu", "-avd"])] {
     expect(!NativeAndroidEmulatorProcess.matches(bad, device: fallbackDevice, emulator: fixtureEmulator), "wrong SDK/user/AVD or non-qemu process rejected; crashpad never selected")
 }
 for bad in [device("physical-123", platform: "android"), device("emulator-5554", platform: "android"), device()] {

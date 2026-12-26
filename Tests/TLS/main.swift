@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
-var settings = Settings(); settings.port = 45152; settings.shareLAN = false
+var settings = Settings(); settings.port = fixturePort(); settings.shareLAN = false
 settings.projectDirectory = root.path; settings.pairingToken = "isolated-tls-link-credential"; settings.terminalEnabled = false
 let devices = Devices(settings:settings, discovery:{([],[],[:])})
 let service = Service(settings: settings, pairingStateURL: root.appendingPathComponent("pairing-state.json"), tlsDirectory: root.appendingPathComponent("tls"), devices: devices)

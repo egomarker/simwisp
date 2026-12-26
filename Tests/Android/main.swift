@@ -10,7 +10,9 @@ try fm.createDirectory(at:root,withIntermediateDirectories:true)
 let sdk=root.appendingPathComponent("sdk/platform-tools"),adb=sdk.appendingPathComponent("adb")
 try fm.createDirectory(at:sdk,withIntermediateDirectories:true)
 let script=URL(fileURLWithPath:fm.currentDirectoryPath).appendingPathComponent("Tests/Android/server.mjs").path
-try Data("#!/bin/bash\nexec '\(node)' '\(script)' '\(root.path)' cli \"$@\"\n".utf8).write(to:adb)
+// Treat checkout, executable and temporary paths as data, including apostrophes.
+let arguments = [node, script, root.path].map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+try Data("#!/bin/bash\nexec \(arguments) cli \"$@\"\n".utf8).write(to:adb)
 try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:adb.path)
 let jar=root.appendingPathComponent("fake-server.jar");try Data("fake; never installed on a device".utf8).write(to:jar)
 let installation:ScrcpySession.Installation={ScrcpyInstallation(server:jar.path,version:ScrcpyWire.version)}
@@ -34,7 +36,7 @@ let rawPeer=Process();rawPeer.executableURL=URL(fileURLWithPath:node);rawPeer.ar
 try wait("owned raw HTTP2 peer"){fm.fileExists(atPath:root.appendingPathComponent("raw-peer.json").path)}
 if CommandLine.arguments.contains("--serve") {
     // Real native service, fake discovery/capture/input/ADB. Nothing can reach a host device.
-    var settings=Settings();settings.port=45154;settings.projectDirectory=root.path;settings.androidSDK=root.appendingPathComponent("sdk").path;settings.pairingToken="isolated-android-backends"
+    var settings=Settings();settings.port=fixturePort();settings.projectDirectory=root.path;settings.androidSDK=root.appendingPathComponent("sdk").path;settings.pairingToken="isolated-android-backends"
     let devices=Devices(settings:settings,discovery:{
         let serial=(try? String(contentsOf:root.appendingPathComponent("serial"),encoding:.utf8)) ?? "emulator-5554"
         if fm.fileExists(atPath:root.appendingPathComponent("device-offline").path) { return ([],[],[:]) }
@@ -81,7 +83,7 @@ if CommandLine.arguments.contains("--serve") {
         @MainActor func stopCapture()async throws{}
         @MainActor func removeStreamOutput(_ output:any SCStreamOutput,type:SCStreamOutputType)throws{}
     }
-    let service=Service(settings:settings,pairingStateURL:root.appendingPathComponent("pairing-state.json"),tlsDirectory:root.appendingPathComponent("tls"),devices:devices,input:fakeInput,metroEndpoint:URL(string:"http://127.0.0.1:45154/fixture/empty-metro")!,scrcpyInstallation:{if fm.fileExists(atPath:root.appendingPathComponent("unavailable").path){throw WispError("scrcpy fixture unavailable <img src=x onerror=bad>")};return try installation()},jpegInstallation:{if fm.fileExists(atPath:root.appendingPathComponent("jpeg-unavailable").path){throw WispError("JPEG fixture unavailable <img src=x onerror=bad>")};return jar.path},rawDiscovery:{_ in if fm.fileExists(atPath:root.appendingPathComponent("raw-unavailable").path){throw WispError("Raw fixture unavailable <img src=x onerror=bad>")};return try rawFixtureEndpoint(root)},makeCapture:{w in WindowCapture(target:w,makeStream:{c in FakeStream(c,sample!)})})
+    let service=Service(settings:settings,pairingStateURL:root.appendingPathComponent("pairing-state.json"),tlsDirectory:root.appendingPathComponent("tls"),devices:devices,input:fakeInput,metroEndpoint:URL(string:"http://127.0.0.1:\(settings.port)/fixture/empty-metro")!,scrcpyInstallation:{if fm.fileExists(atPath:root.appendingPathComponent("unavailable").path){throw WispError("scrcpy fixture unavailable <img src=x onerror=bad>")};return try installation()},jpegInstallation:{if fm.fileExists(atPath:root.appendingPathComponent("jpeg-unavailable").path){throw WispError("JPEG fixture unavailable <img src=x onerror=bad>")};return jar.path},rawDiscovery:{_ in if fm.fileExists(atPath:root.appendingPathComponent("raw-unavailable").path){throw WispError("Raw fixture unavailable <img src=x onerror=bad>")};return try rawFixtureEndpoint(root)},makeCapture:{w in WindowCapture(target:w,makeStream:{c in FakeStream(c,sample!)})})
     service.stateChanged={state in if state=="Running"{print("Isolated Android service ready");fflush(stdout)}}
     try service.start();let signal=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main);Darwin.signal(SIGTERM,SIG_IGN);signal.setEventHandler{service.stop{peer.terminate();peer.waitUntilExit();rawPeer.terminate();rawPeer.waitUntilExit();exit(0)}};signal.resume();dispatchMain()
 }

@@ -1,3 +1,6 @@
+import { chromeExecutable } from '../chrome.mjs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 // Real Chrome, WSS, Swift session lifecycle and system HTTP/2 transport. Only
 // the Android SDK, inventory and gRPC endpoint are synthetic. No npm modules.
 import assert from 'node:assert/strict';
@@ -9,7 +12,7 @@ import http2 from 'node:http2';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const root = fs.mkdtempSync('/private/tmp/simwisp-sound-test-');
+const root = fs.mkdtempSync(join(tmpdir(), 'simwisp-sound-test-'));
 const host = '127.0.0.1';
 const requests = [], active = new Set(), peers = new Set(), exceptions = [];
 let service, chrome, send, evaluate, count = 0;
@@ -54,7 +57,7 @@ async function start() {
   for (const name of ['platform-tools/adb','emulator/emulator']) {
     const path = `${root}/sdk/${name}`;
     fs.mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
-    fs.writeFileSync(path, `#!/bin/sh\ntouch '${root}/unexpected-sdk'\nexit 1\n`, { mode: 0o700 });
+    fs.writeFileSync(path, '#!/bin/sh\ntouch "${0%/*}/../../unexpected-sdk"\nexit 1\n', { mode: 0o700 });
   }
   grpc.listen(0, host); await once(grpc, 'listening');
   const reserve = net.createServer().listen(0, host); await once(reserve, 'listening');
@@ -65,7 +68,7 @@ async function start() {
   });
   await until(() => fs.existsSync(root + '/ready'), 'fixture TLS', 18000);
   const url = `https://${host}:${port}/`;
-  chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+  chrome = spawn(chromeExecutable(), [
     '--headless=new','--remote-debugging-pipe','--no-default-browser-check','--no-first-run',
     '--disable-background-networking','--disable-sync','--disable-extensions','--mute-audio',
     '--ignore-certificate-errors','--window-size=1280,920',`--user-data-dir=${root}/chrome`, 'about:blank'

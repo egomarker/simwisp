@@ -24,8 +24,10 @@ final class World {
     var states: [String: String] = [:], refs: [SimulatorWindowRef] = []
     var events: [[String: Any]] = [], commands: [[String]] = []
     var failShutdown = false, failClose = false, shutdownHolds: [String: DispatchSemaphore] = [:], gates: [String: Latch] = [:]
-    let names = [a: "iPhone 11", b: "iPhone SE", "emulator-5554": "Pixel 6 API 36", "emulator-5556": "Pixel second emulator"]
+    let names = [a: "iPhone 11", b: "iPhone SE", "emulator-5554": "Fixture Phone API 36", "emulator-5556": "Pixel second emulator"]
     var quits = 0
+    private var appRunning = true
+    private let app = SimulatorApplicationRef(pid: 901, launchedAt: 1)
     private var headlessIDs = Set<String>()
     private var failBoot = false, nativeFailure = false, failHeadlessControl = false
     private var nativeHolds: [String: DispatchSemaphore] = [:]
@@ -40,6 +42,7 @@ final class World {
     func reset(_ single: Bool) {
         lock.withLock {
             states = [a: "Booted", b: single ? "Shutdown" : "Booted", "emulator-5554": single ? "Shutdown" : "Booted", "emulator-5556": single ? "Shutdown" : "Booted"]
+            appRunning = true
             refs = [window(a)] + (single ? [] : [window(b)])
             events = []; commands = []; headlessIDs = []; failBoot = false; nativeFailure = false; failHeadlessControl = false; nativeHolds = [:]; nativeInactive = []; nativeLandscape = []; nativeCleanupFailure = []; failShutdown = false; failClose = false; quits = 0
             adbTime = 0; adbDelay = 0; pendingADB = [:]; failADBList = false; malformedADBList = false; failADBKill = false; failSims = false
@@ -118,9 +121,9 @@ final class World {
     var snapshot: [String: Any] { lock.withLock { ["states": states, "events": events, "commands": commands, "windows": refs.map { ["id": $0.id, "title": $0.title] }, "quits": quits, "real_device_actions": false, "real_window_actions": false, "real_capture": false, "real_input": false] } }
     func discovery() -> ([Device], [[String: Any]], [String: DeviceWindow]) {
         lock.withLock {
-            let running = ids.filter { states[$0] == "Booted" }.map { Device(id: $0, name: names[$0]!, platform: $0.hasPrefix("emulator-") ? "android" : "ios", width: 320, height: 640, project_app: $0 == a || $0 == "emulator-5554", avd: $0 == "emulator-5554" ? "Pixel_6_API_36" : $0 == "emulator-5556" ? "Pixel_second_emulator" : nil) }
+            let running = ids.filter { states[$0] == "Booted" }.map { Device(id: $0, name: names[$0]!, platform: $0.hasPrefix("emulator-") ? "android" : "ios", width: 320, height: 640, project_app: $0 == a || $0 == "emulator-5554", avd: $0 == "emulator-5554" ? "Fixture_Phone_API_36" : $0 == "emulator-5556" ? "Pixel_second_emulator" : nil) }
             var available: [[String: Any]] = ids.filter { states[$0] == "Shutdown" && !$0.hasPrefix("emulator-") }.map { ["id": $0, "name": names[$0]!, "platform": "ios", "width": 320, "height": 640, "runtime": "fixture"] }
-            available += ids.filter { states[$0] == "Shutdown" && $0.hasPrefix("emulator-") }.map { ["id": $0 == "emulator-5554" ? "Pixel_6_API_36" : "Pixel_second_emulator", "name": names[$0]!, "platform": "android"] }
+            available += ids.filter { states[$0] == "Shutdown" && $0.hasPrefix("emulator-") }.map { ["id": $0 == "emulator-5554" ? "Fixture_Phone_API_36" : "Pixel_second_emulator", "name": names[$0]!, "platform": "android"] }
             let windows = Dictionary(uniqueKeysWithValues: running.filter { !headlessIDs.contains($0.id) }.map { device in (device.id, DeviceWindow(id: device.id == a ? 1001 : device.id == b ? 1002 : device.id == "emulator-5554" ? 3001 : 3002, pid: 0, title: device.id, bounds: CGRect(x: 0, y: 0, width: 320, height: 640), crop: CGRect(x: 0, y: 0, width: 320, height: 640))) })
             return (running, available, windows)
         }
@@ -128,15 +131,34 @@ final class World {
     func boot(_ id: String, _ mode: DeviceLaunchMode) throws {
         try lock.withLock {
             if failBoot { throw WispError("fixture boot refused <img src=x onerror=window.__injected=true>") }
-            let target = id == "Pixel_6_API_36" ? "emulator-5554" : id == "Pixel_second_emulator" ? "emulator-5556" : id
+            let target = id == "Fixture_Phone_API_36" ? "emulator-5554" : id == "Pixel_second_emulator" ? "emulator-5556" : id
             states[target] = "Booted"
             if mode == .headless { headlessIDs.insert(target) } else { headlessIDs.remove(target) }
-            if (target == a || target == b) && mode == .windowed { refs.append(window(target)) }
+            if (target == a || target == b) && mode == .windowed { appRunning = true; refs.append(window(target)) }
             events.append(["event": "boot", "id": target, "mode": mode.rawValue])
         }
     }
+    // Shutdown retires the device's renderer. The current Stop policy then
+    // queries renderers and, only if idle, asks the shared application to quit.
+    var gui: SimulatorGUIEffects {
+        SimulatorGUIEffects(hasWindowed: {
+            try self.lock.withLock {
+                if self.failClose { throw WispError("Incomplete renderer inventory") }
+                return !self.refs.isEmpty
+            }
+        }, applications: {
+            self.lock.withLock { self.appRunning ? [self.app] : [] }
+        }, closeApplication: { target, timeout in
+            self.lock.withLock {
+                guard target == self.app, timeout > 0, self.appRunning, self.refs.isEmpty else { return false }
+                self.quits += 1
+                self.appRunning = false
+                return true
+            }
+        })
+    }
     var windows: SimulatorWindowEffects {
-        SimulatorWindowEffects(snapshot: { self.record("mode_snapshot","");return self.lock.withLock { SimulatorWindowSnapshot(applications: [901], windows: self.refs, reliable: true) } }, close: { target in
+        SimulatorWindowEffects(snapshot: { self.record("mode_snapshot","");return self.lock.withLock { SimulatorWindowSnapshot(applications: self.appRunning ? [self.app.pid] : [], windows: self.refs, reliable: true) } }, close: { target in
             try self.lock.withLock {
                 if self.failClose { throw WispError("fixture window close refused") }
                 self.refs.removeAll { $0.id == target.id && $0.pid == target.pid }; self.events.append(["event": "window_close", "id": target.id])
@@ -154,7 +176,13 @@ final class World {
             }
             if args.count == 3, args[0] == "simctl", args[1] == "shutdown" {
                 if failShutdown { return CommandResult(status: 1, output: Data(), error: Data("fixture shutdown refused <img src=x onerror=window.__injected=true>".utf8)) }
-                states[args[2]] = "Shutdown"; events.append(["event": "shutdown", "id": args[2]])
+                let id = args[2]
+                states[id] = "Shutdown"
+                events.append(["event": "shutdown", "id": id])
+                if !failClose {
+                    let retired = window(id).id
+                    refs.removeAll { $0.id == retired }
+                }
                 return CommandResult(status: 0, output: Data(), error: Data())
             }
             if args.count == 4, args[0] == "-s", args[2] == "emu", args[3] == "kill" {
@@ -205,9 +233,9 @@ try FileManager.default.createDirectory(at: sdk, withIntermediateDirectories: tr
 let fakeADB = sdk.appendingPathComponent("adb")
 try Data("#!/bin/sh\nprintf '%s\\n' 'V/talkback: Pipeline action=SPEAK text=\"Inert test speech\"'\nexec /bin/sleep 300\n".utf8).write(to: fakeADB)
 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeADB.path)
-var settings = Settings(); settings.port = 45152; settings.shareLAN = false; settings.terminalEnabled = true
+var settings = Settings(); settings.port = fixturePort(); settings.shareLAN = false; settings.terminalEnabled = true
 settings.projectDirectory = root.path; settings.androidSDK = root.appendingPathComponent("sdk").path; settings.pairingToken = "isolated-device-stop-token"
-let control = DeviceControl(adb: fakeADB.path, launches: world.launches, windows: world.windows, run: world.run, wait: world.wait, clock: { world.clock })
+let control = DeviceControl(adb: fakeADB.path, launches: world.launches, windows: world.windows, simulatorGUI: world.gui, run: world.run, wait: world.wait, clock: { world.clock })
 let devices = Devices(settings: settings, control: control, discovery: world.discovery, boot: world.boot)
 final class HeadlessSurface: NativeSurfaceSource {
     private let id: String

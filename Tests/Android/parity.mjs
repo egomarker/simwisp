@@ -1,8 +1,10 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
+import { serviceBase } from '../ports.mjs';
 // Real native service + WebCodecs, with owned discovery/ADB/media fixtures only.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
-const root=process.argv[2],base='https://127.0.0.1:45154';
+const root=process.argv[2],base=serviceBase;
 const cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-android-backends').digest('hex');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const checks=[],exceptions=[],pending=new Map();let chrome,ws,seq=0;
@@ -23,7 +25,7 @@ async function connect(width,height,quality=1,capture='scrcpy',input='current'){
 try{
   for(const name of ['unavailable','headless','window-size.json','serial','hold-video','display.json','rotation.json','rotation-started','rotation-completed'])remove(name);
   const profile=fs.mkdtempSync(root+'/parity-chrome-');
-  chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--ignore-certificate-errors','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
+  chrome=spawn(chromeExecutable(),['--headless=new','--disable-gpu','--ignore-certificate-errors','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
   await until('Chrome',()=>fs.existsSync(profile+'/DevToolsActivePort'));
   const port=fs.readFileSync(profile+'/DevToolsActivePort','utf8').split('\n')[0],tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
@@ -122,5 +124,5 @@ try{
 finally{
   for(const name of ['window-size.json','headless','serial','hold-video','unavailable','display.json','rotation.json','rotation-started','rotation-completed'])remove(name);
   if(ws?.readyState===WebSocket.OPEN){try{await ev('window.parityStream?.destroy()')}catch{}try{await cdp('Browser.close')}catch{}ws.close()}
-  for(const p of pending.values())clearTimeout(p.timer);await sleep(250);if(chrome?.exitCode===null)try{process.kill(-chrome.pid,'SIGTERM')}catch{}
+  for(const p of pending.values())clearTimeout(p.timer);await sleep(250);await stopChrome(chrome);
 }

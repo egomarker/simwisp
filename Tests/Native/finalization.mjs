@@ -1,6 +1,7 @@
+import { serviceBase } from '../ports.mjs';
 import crypto from 'node:crypto';
 export async function reviewNativeFinalization({ev,api,connect,destroy,events,check,pixels}) {
- const base='https://127.0.0.1:45156',cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-native-capture').digest('hex');
+ const base=serviceBase,cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-native-capture').digest('hex');
  await connect();const before=await api(),opens=events().filter(e=>e.kind==='open').length;
  const request=(method,origin=base,auth=true)=>fetch(base+'/api/native-frame-times'+(method==='GET'?'?id=native-fixture':''),{
   method,headers:{...(auth?{Cookie:'simwisp_session='+cookie}:{}),...(method==='POST'?{Origin:origin,'Content-Type':'application/json'}:{})},

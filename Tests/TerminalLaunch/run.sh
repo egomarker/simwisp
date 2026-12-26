@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-root=$(mktemp -d /tmp/simwisp-terminal-launch-tests.XXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/simwisp-terminal-launch-tests.XXXXXX")
 trap 'status=$?; if [[ -n "${TEST_OUTPUT:-}" ]]; then mkdir -p "$TEST_OUTPUT"; cp "$root"/*.json "$TEST_OUTPUT/" 2>/dev/null || true; fi; rm -rf -- "$root"; exit "$status"' EXIT
 xcrun clang -O2 -Wall -Wextra -Werror -fobjc-arc -framework AppKit Sources/TerminalLauncher.m -o "$root/launcher"
 codesign --force --sign - --identifier io.simwisp.terminal-launcher "$root/launcher"

@@ -1,6 +1,8 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
+import { serviceBase } from '../ports.mjs';
 // Production native HTTPS/JPEG/ImageIO/VT/WebCodecs + inert phone ADB/socket peers.
 import fs from 'node:fs';import crypto from 'node:crypto';import {spawn} from 'node:child_process';
-const root=process.argv[2],base='https://127.0.0.1:45154',cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-android-backends').digest('hex');
+const root=process.argv[2],base=serviceBase,cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-android-backends').digest('hex');
 const ids=['adb-PHYSICAL-TEST._adb-tls-connect._tcp','USBPHYSICALTEST123','192.0.2.10:37123','[2001:db8::1]:5555'];
 let initial=null;
 const checks=process.env.PHYSICAL_PREVIOUS_REPORT?JSON.parse(fs.readFileSync(process.env.PHYSICAL_PREVIOUS_REPORT,'utf8')).checks.filter(x=>x.passed):[],exceptions=[],pending=new Map();let chrome,ws,seq=0,received=0;
@@ -42,7 +44,7 @@ const ownedFiles=['sidebar-inventory.json','serial','device-offline','unavailabl
 try{
   for(const f of ownedFiles)remove(f);fs.writeFileSync(root+'/serial',ids[0]);put('display.json',{width:1080,height:2400});
   const profile=fs.mkdtempSync(root+'/physical-chrome-');
-  chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--ignore-certificate-errors','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
+  chrome=spawn(chromeExecutable(),['--headless=new','--disable-gpu','--ignore-certificate-errors','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
   await until('owned Chrome',()=>fs.existsSync(profile+'/DevToolsActivePort'));
   const port=fs.readFileSync(profile+'/DevToolsActivePort','utf8').split('\n')[0],tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});
@@ -221,5 +223,5 @@ finally{
   for(const f of ownedFiles)remove(f);
   if(ws?.readyState===WebSocket.OPEN){try{await cdp('Browser.close')}catch{}ws.close()}
   for(const p of pending.values())clearTimeout(p.timer);await sleep(250);
-  if(chrome?.exitCode===null)try{process.kill(-chrome.pid,'SIGTERM')}catch{}
+  await stopChrome(chrome);
 }

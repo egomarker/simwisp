@@ -23,7 +23,7 @@ final class World {
     var states: [String: String] = [:], refs: [SimulatorWindowRef] = []
     var events: [[String: Any]] = [], commands: [[String]] = []
     var failShutdown = false, failClose = false, shutdownHolds: [String: DispatchSemaphore] = [:], gates: [String: Latch] = [:]
-    let names = [a: "iPhone 11", b: "iPhone SE", "emulator-5554": "Pixel 6 API 36", "emulator-5556": "Pixel second emulator"]
+    let names = [a: "iPhone 11", b: "iPhone SE", "emulator-5554": "Fixture Phone API 36", "emulator-5556": "Pixel second emulator"]
     var metroNames = ["emulator-5554": "sdk_gphone64_arm64 - 16 - API 36", "emulator-5556": "sdk_gphone64_arm64 - 15 - API 35"]
     var quits = 0
     private var adbTime = 0.0, adbDelay = 0.0
@@ -147,11 +147,12 @@ try FileManager.default.createDirectory(at: sdk, withIntermediateDirectories: tr
 let fakeADB = sdk.appendingPathComponent("adb")
 try Data("#!/bin/sh\nprintf '%s\\n' 'V/talkback: Pipeline action=SPEAK text=\"Inert test speech\"'\nexec /bin/sleep 300\n".utf8).write(to: fakeADB)
 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeADB.path)
-var settings = Settings(); settings.port = 45152; settings.shareLAN = false; settings.terminalEnabled = true
+let metroPort = fixturePort("SIMWISP_TEST_METRO_PORT")
+var settings = Settings(); settings.port = fixturePort(); settings.shareLAN = false; settings.terminalEnabled = true
 settings.projectDirectory = root.path; settings.androidSDK = root.appendingPathComponent("sdk").path; settings.pairingToken = "isolated-device-stop-token"
 let control = DeviceControl(adb: fakeADB.path, launches: world.launches, windows: world.windows, run: world.run, wait: world.wait, clock: { world.clock })
 let devices = Devices(settings: settings, control: control, discovery: world.discovery, boot: { id, _ in try world.boot(id) })
-let service = Service(settings: settings, pairingStateURL: root.appendingPathComponent("pairing-state.json"), tlsDirectory: root.appendingPathComponent("tls"), devices: devices, metroEndpoint: URL(string: "http://127.0.0.1:45153/json/list")!, captureStopTimeout: 1.5, scrcpyInstallation: { throw WispError("Isolated fixture: scrcpy unavailable") }, makeCapture: { window in
+let service = Service(settings: settings, pairingStateURL: root.appendingPathComponent("pairing-state.json"), tlsDirectory: root.appendingPathComponent("tls"), devices: devices, metroEndpoint: URL(string: "http://127.0.0.1:\(metroPort)/json/list")!, captureStopTimeout: 1.5, scrcpyInstallation: { throw WispError("Isolated fixture: scrcpy unavailable") }, makeCapture: { window in
     let native = FakeStream(window.title)
     return WindowCapture(target: window, makeStream: { capture in native.capture = capture; return native })
 })

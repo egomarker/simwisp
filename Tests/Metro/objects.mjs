@@ -1,16 +1,16 @@
 import fs from 'node:fs';
-export const objectArgs=[{type:'object',description:'Object',objectId:'fixture-root',preview:{type:'object',overflow:true,properties:[{name:'ModuleName',type:'string',value:'ADHD'},{name:'age',type:'number',value:'25'}]}}];
+export const objectArgs=[{type:'object',description:'Object',objectId:'fixture-root',preview:{type:'object',overflow:true,properties:[{name:'ModuleName',type:'string',value:'Maps'},{name:'count',type:'number',value:'25'}]}}];
 export async function reviewObjectAPI({assert,admin,attach,counts,metro,target,snap,raw,until,delay}){
  const getCount=async()=>(await metro()).commands.filter(c=>c.method==='Runtime.getProperties').length;
  const one=await attach(target,snap.generation);await until(()=>one.messages.some(m=>m.state==='attached'));
  await admin('emit',{args:objectArgs});await until(()=>one.messages.some(m=>m.type==='entry'));
  const entry=one.messages.find(m=>m.type==='entry').entry,ref=entry.arguments[0].object_ref;
- assert('Object API: opaque reference and original preview delivered',typeof ref==='string'&&!JSON.stringify(entry).includes('fixture-root')&&entry.text.includes('age: 25'));
+ assert('Object API: opaque reference and original preview delivered',typeof ref==='string'&&!JSON.stringify(entry).includes('fixture-root')&&entry.text.includes('count: 25'));
  const before=await getCount();await delay(80);assert('Object API: no eager property fetch',await getCount()===before);
  let serial=0;
  async function get(client,object_ref){const id='api-'+(++serial);client.send({type:'get_properties',request_id:id,object_ref});await until(()=>client.messages.some(m=>m.type==='properties'&&m.request_id===id));const result=client.messages.find(m=>m.type==='properties'&&m.request_id===id);client.send({type:'properties_ack',request_id:id});await until(()=>client.messages.some(m=>m.type==='properties_ready'&&m.request_id===id));return result;}
  await admin('config',{propertyValue:66});const result=await get(one,ref);
- assert('Object API: full own list exceeds preview cap and reads current values',result.properties.length>20&&result.properties.find(p=>p.name==='age').value.value===66&&!result.truncated);
+ assert('Object API: full own list exceeds preview cap and reads current values',result.properties.length>20&&result.properties.find(p=>p.name==='count').value.value===66&&!result.truncated);
  assert('Object API: descriptor/accessor/internal prototype preserved',result.properties.some(p=>p.name==='secret'&&p.get&&!p.value)&&result.properties.some(p=>p.internal&&p.name==='[[Prototype]]'));
  assert('Object API: no private object IDs in property response',!JSON.stringify(result).includes('fixture-child')&&!JSON.stringify(result).includes('objectId'));
  const nested=result.properties.find(p=>p.name==='nested').value.object_ref;assert('Object API: nested object is independently inspectable',(await get(one,nested)).properties.some(p=>p.name==='answer'&&p.value.value===42));
@@ -34,13 +34,13 @@ export async function reviewObjectTrees({root,admin,metro,cdp,evaluate,check,del
  const result={checks:[],realMetro:false,realDevices:false};
  const test=async(n,e)=>{await check('Object UI: '+n,e);result.checks.push(n);};
  await admin('emit',{args:objectArgs});await wait("!!document.querySelector('.console-object-summary')");await delay(150);
- await test('preview is collapsed and no eager request',"document.querySelector('.console-object-summary').textContent.includes('age: 25')&&!document.querySelector('.console-object').open");if(await count()!==start)throw Error('Eager object request');
+ await test('preview is collapsed and no eager request',"document.querySelector('.console-object-summary').textContent.includes('count: 25')&&!document.querySelector('.console-object').open");if(await count()!==start)throw Error('Eager object request');
  await admin('config',{propertyValue:66});
  await evaluate("window.__objectRoot=document.querySelector('.console-object');window.__objectRoot.firstElementChild.focus()");
  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
  await wait("window.__objectRoot.open&&window.__objectRoot.querySelector('.console-object-body').textContent.includes('field29')");
- await test('Enter expands all own fields beyond inline preview',"window.__objectRoot.querySelector('.console-object-body').textContent.includes('age: 66')&&window.__objectRoot.querySelector('.console-object-body').textContent.includes('field29')");
- await test('not a frozen log-time snapshot',"window.__objectRoot.firstElementChild.textContent.includes('age: 25')&&window.__objectRoot.firstElementChild.title.includes('not frozen')");
+ await test('Enter expands all own fields beyond inline preview',"window.__objectRoot.querySelector('.console-object-body').textContent.includes('count: 66')&&window.__objectRoot.querySelector('.console-object-body').textContent.includes('field29')");
+ await test('not a frozen log-time snapshot',"window.__objectRoot.firstElementChild.textContent.includes('count: 25')&&window.__objectRoot.firstElementChild.title.includes('not frozen')");
  await test('accessors not automatically invoked',"window.__objectRoot.querySelector('.console-object-body').textContent.includes('[Getter — not evaluated]')");
  await test('XSS names and values remain text',"!window.__injected&&!document.querySelector('.console-list img,.console-list script')&&window.__objectRoot.textContent.includes('<img')");
  await test('self references bounded',"window.__objectRoot.textContent.includes('[Circular reference]')");

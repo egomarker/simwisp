@@ -2,10 +2,10 @@ import fs from 'node:fs';
 
 // Production renderer, synthetic entries only: no target or inspector connection.
 export async function reviewSourceLocations({root,cdp,evaluate,check,delay,shot}) {
-  const url='http://127.0.0.1:8081/index.bundle//&platform=ios&dev=true&lazy=true&minify=false&inlineSourceMap=false&modulesOnly=false&runModule=true&excludeSource=true&sourcePaths=url-server&app=com.childrensmercy.guidelines';
+  const url='http://127.0.0.1:8081/index.bundle//&platform=ios&dev=true&lazy=true&minify=false&inlineSourceMap=false&modulesOnly=false&runModule=true&excludeSource=true&sourcePaths=url-server&app=com.example.fieldguide';
   const source={url,line:1174,column:39};
   const frames=[{function:'anonymous',url,line:1174,column:39},{function:'anonymous',url,line:1858,column:34},{function:'anonymous',url,line:77717,column:28},{function:'asyncGeneratorStep',url,line:24751,column:18}];
-  const entry={local_key:1,sequence:1,level:'log',text:'Home – ScreenView',timestamp_ms:new Date('2026-10-14T19:38:15').getTime(),source,stack:frames};
+  const entry={local_key:1,sequence:1,level:'log',text:'Maps – ScreenView',timestamp_ms:new Date('2020-01-15T19:38:15').getTime(),source,stack:frames};
   const expectedSource=url+':1175:40',expectedStack=frames.map(f=>`${f.function} (${f.url}:${f.line+1}:${f.column+1})`).join('\n');
   const selector='#source-location-review';let checks=0;const verify=async(name,expression)=>{try{await check('Source location: '+name,expression);checks++;}catch(error){fs.writeFileSync(root+'/source-location-failure.json',JSON.stringify({name,expression,ui:await evaluate(`(()=>{const r=document.querySelector('#source-location-review .console-row');return{row:r?.outerHTML,focus:document.activeElement?.outerHTML,head:r?.firstElementChild.getBoundingClientRect().toJSON(),details:r?.querySelector('details')?.getBoundingClientRect().toJSON()}})()`)},null,2));throw error;}};
   const key=async(name,code,n)=>{await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,text:name==='Enter'?'\r':' '});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n});await delay(80);};
@@ -47,7 +47,7 @@ export async function reviewSourceLocations({root,cdp,evaluate,check,delay,shot}
     await verify('append/sequence restart preserve expansion by local key',`${details}.open&&${q('[data-sequence="4"]')}.textContent.includes('Runtime sequence restarted')`);
     await evaluate('window.__sourceLocation.setVisible(false);window.__sourceLocation.setVisible(true)');await delay(80);
     await verify('hide/show retains expanded state',`${details}.open&&${link}.hidden`);
-    await evaluate(`window.__sourceLocation.buffer.clear();window.__sourceLocation.buffer.push({...window.__sourceLocationEntry,text:${JSON.stringify('Home – ScreenView\nSecond line ')}+('unbroken'.repeat(80))});window.__sourceLocation.render()`);await delay(80);
+    await evaluate(`window.__sourceLocation.buffer.clear();window.__sourceLocation.buffer.push({...window.__sourceLocationEntry,text:${JSON.stringify('Maps – ScreenView\nSecond line ')}+('unbroken'.repeat(80))});window.__sourceLocation.render()`);await delay(80);
     for(const theme of ['light','dark']) {
       await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
       for(const size of [{name:'desktop',width:1440,height:1000},{name:'tablet',width:1024,height:768},{name:'small-phone',width:320,height:568}]) {

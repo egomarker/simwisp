@@ -3,11 +3,11 @@ var checks = 0
 func expect(_ v: Bool, _ label: String) { if !v { fatalError(label) }; checks += 1 }
 let endpoint = URL(string: "http://127.0.0.1:45153/json/list")!
 let a = Device(id: "00000000-0000-4000-8000-000000000001", name: "iPhone 11", platform: "ios", width: 320, height: 640)
-let b = Device(id: "emulator-5554", name: "Pixel 6 API 36", platform: "android", width: 320, height: 640)
+let b = Device(id: "emulator-5554", name: "Fixture Phone API 36", platform: "android", width: 320, height: 640)
 func raw(_ id: String = "one", _ value: [String: Any] = [:]) -> [String: Any] { var r: [String: Any] = ["id": id,"title": "Hermes","appId":"com.fixture.app","webSocketDebuggerUrl":"ws://localhost:45153/inspector/debug?device=fixture&page=" + id]; r.merge(value) { _,new in new }; return r }
 func parsed(_ rows: [[String: Any]], devices: [Device] = [a,b], old: [String: MetroTarget] = [:]) throws -> [String: MetroTarget] { try MetroCodec.targets(jsonData(rows), endpoint: endpoint, previous: old, devices: devices) }
 for host in ["localhost", "127.0.0.1", "[::1]"] { expect(MetroCodec.socketURL("ws://\(host):45153/inspector/debug?device=x",endpoint:endpoint)?.host == "127.0.0.1", "numeric loopback pinned") }
-for url in ["ws://example.com:45153/inspector/debug", "ws://192.168.1.112:45153/inspector/debug", "ws://127.0.0.1:8081/inspector/debug", "wss://127.0.0.1:45153/inspector/debug", "file:///inspector/debug", "ws://user:pass@localhost:45153/inspector/debug", "ws://localhost:45153/inspector/debug#x", "ws://localhost:45153/not-inspector", "ws://localhost.evil:45153/inspector/debug"] { expect(MetroCodec.socketURL(url,endpoint:endpoint)==nil,"unsafe URL rejected") }
+for url in ["ws://example.com:45153/inspector/debug", "ws://192.168.254.42:45153/inspector/debug", "ws://127.0.0.1:8081/inspector/debug", "wss://127.0.0.1:45153/inspector/debug", "file:///inspector/debug", "ws://user:pass@localhost:45153/inspector/debug", "ws://localhost:45153/inspector/debug#x", "ws://localhost:45153/not-inspector", "ws://localhost.evil:45153/inspector/debug"] { expect(MetroCodec.socketURL(url,endpoint:endpoint)==nil,"unsafe URL rejected") }
 do {
  let p=try parsed([raw()])
  expect(p.count==1 && p.values.first!.confirmation,"generic target with multiple devices requires explicit picker")

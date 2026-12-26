@@ -1,3 +1,4 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -322,10 +323,10 @@ async function switchRegion(){
 
 let failed=false;
 try {
-  assert.equal(process.platform,'darwin');assert.ok(fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'));
+  assert.equal(process.platform,'darwin');const executable = chromeExecutable();assert.ok(fs.existsSync(executable));
   if(process.env.TEST_OUTPUT)fs.mkdirSync(process.env.TEST_OUTPUT,{recursive:true});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
-  chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+scratch,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore',fs.openSync(path.join(process.env.TEST_OUTPUT||scratch,'chrome-stderr.log'),'a')],detached:true});
+  chrome=spawn(executable,['--headless=new','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+scratch,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore',fs.openSync(path.join(process.env.TEST_OUTPUT||scratch,'chrome-stderr.log'),'a')],detached:true});
   await until('owned Chrome',()=>fs.existsSync(scratch+'/DevToolsActivePort'));
   const port=fs.readFileSync(scratch+'/DevToolsActivePort','utf8').split('\n')[0],tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
   ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
@@ -342,6 +343,6 @@ finally{
   for(const release of held.splice(0))try{release();}catch{}
   if(ws?.readyState===1){try{await cdp('Browser.close');}catch{}ws.close();}
   for(const p of pending.values())clearTimeout(p.timer);
-  if(chrome?.exitCode===null){try{process.kill(-chrome.pid,'SIGTERM');}catch{}await Promise.race([new Promise(r=>chrome.once('exit',r)),sleep(2000)]);}
+  await stopChrome(chrome);
   server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(scratch,{recursive:true,force:true,maxRetries:10,retryDelay:100});
 }

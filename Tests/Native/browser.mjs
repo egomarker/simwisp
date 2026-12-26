@@ -1,9 +1,11 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
+import { serviceBase } from '../ports.mjs';
 import { reviewNativeScaling } from './scaling.mjs';
 import { reviewNativeFinalization } from './finalization.mjs';
 import { reviewNativeDiscovery } from './discovery.mjs';
 import { reviewNativeBusy, reviewNativeReuse } from './busy.mjs';
 import fs from 'node:fs';import crypto from 'node:crypto';import {spawn} from 'node:child_process';
-const root=process.argv[2],base='https://127.0.0.1:45156',cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-native-capture').digest('hex');
+const root=process.argv[2],base=serviceBase,cookie=crypto.createHash('sha256').update('simwisp-session-v1:isolated-native-capture').digest('hex');
 const checks=[],exceptions=[],pending=new Map(),sleep=ms=>new Promise(r=>setTimeout(r,ms));let chrome,ws,sequence=0,received=0;
 const put=(p,v)=>fs.writeFileSync(root+'/'+p,JSON.stringify(v)),remove=p=>{try{fs.unlinkSync(root+'/'+p)}catch{}};
 const events=(file='events.ndjson')=>fs.existsSync(root+'/'+file)?fs.readFileSync(root+'/'+file,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[];
@@ -22,7 +24,7 @@ let wireFPS,lowFPS,auditInvalid=0;
 try {
  for(const f of ['mode.json','window.json','headless','offline'])remove(f);
  const leaf=new crypto.X509Certificate(fs.readFileSync(root+'/tls/server.pem')),spki=crypto.createHash('sha256').update(leaf.publicKey.export({type:'spki',format:'der'})).digest('base64');
- const profile=fs.mkdtempSync(root+'/chrome-native-');chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--ignore-certificate-errors-spki-list='+spki,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
+ const profile=fs.mkdtempSync(root+'/chrome-native-');chrome=spawn(chromeExecutable(),['--headless=new','--disable-gpu','--ignore-certificate-errors-spki-list='+spki,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','pipe'],detached:true});chrome.stderr.resume();
  await until('owned Chrome',()=>fs.existsSync(profile+'/DevToolsActivePort'));const port=fs.readFileSync(profile+'/DevToolsActivePort','utf8').split('\n')[0],tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});
  ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result)}else if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params);else if(m.method==='Network.webSocketFrameReceived'&&m.params.response.opcode===2)received++});
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');await cdp('Network.setCookie',{name:'simwisp_session',value:cookie,url:base,secure:true,httpOnly:true,sameSite:'Strict'});await cdp('Page.navigate',{url:base});await until('fixture page',()=>ev("document.readyState==='complete'&&document.querySelector('.device-item')!==null"));
@@ -120,4 +122,4 @@ try {
  check('no browser exceptions',exceptions.length===0);
  fs.writeFileSync(root+'/native-browser-review.json',JSON.stringify({passed:true,phase:process.env.NATIVE_BROWSER_PHASE??'all',checks,exceptions,wireFPS,lowFPS,real_capture:false,real_input:false,real_simulator_connection:false},null,2));console.log(JSON.stringify({nativeBrowserChecks:checks.length,wireFPS,lowFPS,exceptions:exceptions.length}));
 } catch(error) {let debug;try{debug={sessions:await all(),browser:await ev('({stats:window.nativeStats?.slice(-4),audit:window.audit})')}}catch{}fs.writeFileSync(root+'/native-browser-review.json',JSON.stringify({passed:false,error:String(error),debug,checks,exceptions},null,2));throw error}
-finally {for(const f of ['mode.json','window.json','headless','offline','window-close-hold'])remove(f);if(ws?.readyState===WebSocket.OPEN){try{await cdp('Browser.close')}catch{}ws.close()}for(const p of pending.values())clearTimeout(p.timer);await sleep(250);if(chrome?.exitCode===null)try{process.kill(-chrome.pid,'SIGTERM')}catch{}chrome?.stderr?.destroy()}
+finally {for(const f of ['mode.json','window.json','headless','offline','window-close-hold'])remove(f);if(ws?.readyState===WebSocket.OPEN){try{await cdp('Browser.close')}catch{}ws.close()}for(const p of pending.values())clearTimeout(p.timer);await sleep(250);await stopChrome(chrome);chrome?.stderr?.destroy()}

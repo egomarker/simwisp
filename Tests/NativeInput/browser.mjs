@@ -133,7 +133,7 @@ export async function reviewNativeInput({root,report,navigate,json,post,state,un
   assert('Inactive producer releases Native input and cannot accept new moves',native(await state()).length===idle&&touches(await state(),b).some(e=>e.instance===old.instance&&e.phase==='up'));
   await post('/fixture/config',{nativeInactiveIDs:[]});await active(b,'native','native');assert('Producer wake still reconnects input lazily',native(await state(),b,'connect').length===2);
   }
-  await post('/api/stop/emulator-5554');await post('/api/boot-avd',{avd:'Pixel_6_API_36',mode:'headless'});await json('/api/sims');await click('#btn-refresh');await delay(120);await open('emulator-5554');
+  await post('/api/stop/emulator-5554');await post('/api/boot-avd',{avd:'Fixture_Phone_API_36',mode:'headless'});await json('/api/sims');await click('#btn-refresh');await delay(120);await open('emulator-5554');
   await until(async()=>{const s=await get('emulator-5554');return s?.frames>5&&s.capture_counters.source_mode==='emulator_host_rgba_stream'},12000);const androidFrames=(await get('emulator-5554')).frames;
   await wire(b,{type:'tap',x:.4,y:.5});await until(async()=>native(await state(),b,'connect').length===(resumeAndroid?1:3)&&touches(await state(),b).at(-1)?.phase==='up');
   assert('Headless Raw Android remains independent of iOS Native input',(await get('emulator-5554')).frames>androidFrames&&!(await state()).events.some(e=>e.event.startsWith('native_')&&typeof e.id==='string'&&e.id.startsWith('emulator-')));

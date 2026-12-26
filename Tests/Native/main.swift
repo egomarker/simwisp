@@ -103,7 +103,7 @@ enum NativeTests {static func surface(_ w:Int,_ h:Int,variant:Bool)->IOSurface {
 func makeSurface(_ w:Int,_ h:Int,_ variant:Bool)->IOSurface {surface(w,h,variant:variant)}
 
 if CommandLine.arguments.contains("--serve") {
-    var settings=Settings();settings.port=45156;settings.projectDirectory=root.path;settings.pairingToken="isolated-native-capture"
+    var settings=Settings();settings.port=fixturePort();settings.projectDirectory=root.path;settings.pairingToken="isolated-native-capture"
     let devices=Devices(settings:settings,discovery:{
         if fm.fileExists(atPath:root.appendingPathComponent("offline").path){return ([],[],[:])}
         let headless=fm.fileExists(atPath:root.appendingPathComponent("headless").path),m=(try? Data(contentsOf:root.appendingPathComponent("window.json"))).map(dictionary) ?? [:]
@@ -130,7 +130,7 @@ if CommandLine.arguments.contains("--serve") {
         }
         @MainActor func removeStreamOutput(_ output:any SCStreamOutput,type:SCStreamOutputType)throws{}
     }
-    let service=Service(settings:settings,pairingStateURL:root.appendingPathComponent("pairing-state.json"),tlsDirectory:root.appendingPathComponent("tls"),devices:devices,input:input,metroEndpoint:URL(string:"http://127.0.0.1:45156/empty-metro")!,makeNative:{_ in NativeCapture(source:{FixtureSource()})},makeCapture:{w in WindowCapture(target:w,makeStream:{c in FakeStream(c,sample!)})})
+    let service=Service(settings:settings,pairingStateURL:root.appendingPathComponent("pairing-state.json"),tlsDirectory:root.appendingPathComponent("tls"),devices:devices,input:input,metroEndpoint:URL(string:"http://127.0.0.1:\(settings.port)/empty-metro")!,makeNative:{_ in NativeCapture(source:{FixtureSource()})},makeCapture:{w in WindowCapture(target:w,makeStream:{c in FakeStream(c,sample!)})})
     service.stateChanged={s in if s=="Running" {print("Isolated Native service ready");fflush(stdout)}}
     try service.start()
     let signal=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main);Darwin.signal(SIGTERM,SIG_IGN);signal.setEventHandler{service.stop{exit(0)}};signal.resume();dispatchMain()

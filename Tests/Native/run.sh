@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 : "${NODE:=node}"
-root=$(mktemp -d /tmp/simwisp-native-tests.XXXXXX)
+source Tests/fixture.sh
+root=$(mktemp -d "${TMPDIR:-/tmp}/simwisp-native-tests.XXXXXX")
 pid=''
 cleanup(){
  status=$?
@@ -12,14 +13,15 @@ cleanup(){
 trap cleanup EXIT
 "$NODE" Tests/Native/policy.mjs
 xcrun clang -fobjc-arc -Wall -Wextra -Werror -c Tests/Native/Forwarding.m -o "$root/forwarding.o"
-xcrun swiftc -swift-version 5 -O "$root/forwarding.o" $(find Sources -name '*.swift' ! -name SimwispApp.swift | sort) Tests/Native/main.swift -o "$root/tests"
+xcrun swiftc -swift-version 5 -O Tests/FixturePort.swift "$root/forwarding.o" $(find Sources -name '*.swift' ! -name SimwispApp.swift | sort) Tests/Native/main.swift -o "$root/tests"
 if [[ "${NATIVE_UNIT:-1}" = 1 ]];then "$root/tests" "$root";fi
 if [[ "${NATIVE_BROWSER:-0}" = 1 ]];then
  # Unit and browser fixtures have separate journals; preserve both in TEST_OUTPUT.
  if [[ -f "$root/events.ndjson" ]];then mv "$root/events.ndjson" "$root/native-unit-events.ndjson";fi
  cp -R Resources/Web "$root/Web"
+ choose_service_port
  "$root/tests" "$root" --serve > "$root/service.log" 2>&1 & pid=$!
- for ((i=0;i<200;i++));do grep -q 'Isolated Native service ready' "$root/service.log" && break;kill -0 "$pid" 2>/dev/null || { cat "$root/service.log";exit 1;};sleep .05;done
+ wait_for_fixture "$pid" "$root/service.log" 'Isolated Native service ready'
  if [[ -n "${NATIVE_BROWSER_PHASE:-}" ]];then
   NODE_EXTRA_CA_CERTS="$root/tls/root.pem" "$NODE" Tests/Native/browser.mjs "$root"
  else

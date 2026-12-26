@@ -2,7 +2,7 @@
 # Synthetic process-CPU comparison. Never starts any real capture or emulator.
 set -euo pipefail
 : "${RAW_BASELINE_ROOT:?Set RAW_BASELINE_ROOT to an untouched pre-optimization source snapshot}"
-root=$(mktemp -d /tmp/simwisp-raw-cpu-tests.XXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/simwisp-raw-cpu-tests.XXXXXX")
 trap 's=$?;if [[ -n "${TEST_OUTPUT:-}" ]];then mkdir -p "$TEST_OUTPUT";cp "$root"/*.json "$TEST_OUTPUT"/ 2>/dev/null || true;fi;rm -rf "$root";exit "$s"' EXIT
 files=(Support.swift Pairing.swift H264SPS.swift Video.swift ScrcpyProtocol.swift EmulatorRawWire.swift)
 old=();new=();for f in "${files[@]}";do old+=("$RAW_BASELINE_ROOT/Sources/$f");new+=("Sources/$f");done

@@ -1,3 +1,4 @@
+import { chromeExecutable, stopChrome } from '../chrome.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +25,7 @@ async function check(name,expression){const passed=await ev(expression)===true;c
 let passed=false,error;
 try{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
- chrome=spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+scratch,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','ignore'],detached:true});
+ chrome=spawn(chromeExecutable(),['--headless=new','--disable-gpu','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+scratch,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-extensions','about:blank'],{stdio:['ignore','ignore','ignore'],detached:true});
  await until('owned Chrome',()=>fs.existsSync(scratch+'/DevToolsActivePort'));
  const port=fs.readFileSync(scratch+'/DevToolsActivePort','utf8').split('\n')[0],tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
  ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});
@@ -91,7 +92,7 @@ try{
 finally{
  if(ws?.readyState===1){try{await cdp('Browser.close')}catch{}ws.close()}
  for(const p of pending.values())clearTimeout(p.timer);
- if(chrome?.exitCode===null){try{process.kill(-chrome.pid,'SIGTERM')}catch{}await Promise.race([new Promise(r=>chrome.once('exit',r)),sleep(2000)])}
+  await stopChrome(chrome);
  server.closeAllConnections();await new Promise(r=>server.close(r));
  fs.rmSync(scratch,{recursive:true,force:true,maxRetries:10,retryDelay:100});
  const report={passed,error,checks,exceptions,componentOnly:true,realCapture:false,realInput:false,appRestarted:false};
