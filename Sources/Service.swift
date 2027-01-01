@@ -108,7 +108,7 @@ final class Service {
         let previous = streams.removeValue(forKey: id)
         let waitForBackend = previous?.usesScrcpy == true
         if let old = previous { retire(old); old.client.close() }
-        let session = StreamSession(id: id, client: client, request: request, settings: settings, devices: devices, input: input, queue: server.queue, lifecycle: lifecycle, scrcpyInstallation: scrcpyInstallation, jpegInstallation: jpegInstallation, rawDiscovery: rawDiscovery, makeNative: makeNative, makeNativeInput: makeNativeInput, headlessIOSControl: headlessIOSControl, makeCapture: makeCapture)
+        let session = StreamSession(id: id, client: client, request: request, settings: settings, devices: devices, input: input, queue: server.queue, lifecycle: lifecycle, scrcpyInstallation: scrcpyInstallation, jpegInstallation: jpegInstallation, rawDiscovery: rawDiscovery, accessibilityRun: androidAccessibilityRun, makeNative: makeNative, makeNativeInput: makeNativeInput, headlessIOSControl: headlessIOSControl, makeCapture: makeCapture)
         session.onClose = { [weak self, weak session] in
             guard let self, let session, self.streams[id] === session else { return }
             self.streams.removeValue(forKey: id); self.retire(session)
@@ -118,8 +118,8 @@ final class Service {
         client.onClose = { [weak session] in session?.stop() }
         // A socket can close (or be replaced repeatedly) before its capture
         // finishes retiring. Joining only 'previous' loses that older work.
-        // Native capture/input transitions join ALL same-device retirements, not other devices;
-        // Android-only replacement policy remains unchanged.
+        // Native capture/input and in-flight emulator gestures must finish
+        // retiring on this device before replacement. Never join other devices.
         let nativeTransition = session.requiresJoinedReplacement || (retiring[id] ?? []).contains { $0.requiresJoinedReplacement }
         if nativeTransition {
             let barrier=DispatchGroup()

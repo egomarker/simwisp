@@ -2,15 +2,16 @@ import Foundation
 import Darwin
 
 // Emulator-host API only. Never accept a browser-supplied URL, port or token.
-struct EmulatorRawEndpoint: CustomStringConvertible, CustomDebugStringConvertible {
+struct EmulatorRawEndpoint: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     let port: Int
     let token: String
+    let pid: Int32
     var description: String { "Emulator raw loopback endpoint (credentials redacted)" }
     var debugDescription: String { description }
-    init(port: Int, token: String) throws {
+    init(port: Int, token: String, pid: Int32 = 0) throws {
         guard (1024...65535).contains(port), !token.isEmpty, token.utf8.count <= 8192,
               token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw WispError("Invalid emulator raw credentials or port") }
-        self.port=port;self.token=token
+        self.port=port;self.token=token;self.pid=pid
     }
     static var discoveryRoots: [URL] {
         let fm=FileManager.default
@@ -46,7 +47,7 @@ struct EmulatorRawEndpoint: CustomStringConvertible, CustomDebugStringConvertibl
         guard let port=Int(values["grpc.port"] ?? ""),let token=values["grpc.token"] else {
             throw WispError("Selected emulator has no live authenticated raw API")
         }
-        return try EmulatorRawEndpoint(port:port,token:token)
+        return try EmulatorRawEndpoint(port:port,token:token,pid:pid)
     }
     static func discover(_ serial: String) throws -> EmulatorRawEndpoint {
         var matches=[EmulatorRawEndpoint](),seen=Set<String>()

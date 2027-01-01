@@ -132,7 +132,7 @@ test-emulator-audio:
 	@set -euo pipefail; root=$$(mktemp -d /tmp/simwisp-audio-tests.XXXXXX); trap 'rm -rf "$$root"' EXIT; \
 	 xcrun swiftc -swift-version 5 -sdk '$(SDK)' -target $(ARCH)-apple-macosx14.0 $(filter-out Sources/SimwispApp.swift,$(SOURCES)) Tests/EmulatorAudio/main.swift -o "$$root/fixture"; \
 	 "$(NODE)" Tests/EmulatorAudio/worklet.mjs; \
-	 for phase in popup playback guards lifecycle delayed; do "$(NODE)" Tests/EmulatorAudio/integration.mjs "$$root/fixture" "$$phase"; done
+	 for phase in popup playback guards lifecycle delayed reload reloadGuards reloadRaces reloadLocal; do "$(NODE)" Tests/EmulatorAudio/integration.mjs "$$root/fixture" "$$phase"; done
 
 .PHONY: test-raw-storage
 test-raw-storage:
@@ -203,7 +203,13 @@ test-native-input test-native-input-builders test-native-input-services:
 	 if [[ -n "$(TEST_OUTPUT)" ]]; then mkdir -p "$(TEST_OUTPUT)"; cp "$$root"/*.json "$(TEST_OUTPUT)/"; fi
 
 .PHONY: test-android-accessibility-native test-android-accessibility-ui test-android-accessibility
-test-android-accessibility: test-android-accessibility-native test-android-accessibility-ui
+test-android-accessibility: test-android-accessibility-native test-android-accessibility-ui test-talkback-navigation
+.PHONY: test-talkback-navigation
+test-talkback-navigation:
+	@set -euo pipefail; root=$$(mktemp -d /tmp/simwisp-touch-tests.XXXXXX); \
+	 trap 'rm -rf "$$root"' EXIT; \
+	 xcrun swiftc -swift-version 5 $(filter-out Sources/SimwispApp.swift,$(SOURCES)) Tests/AndroidAccessibility/Navigation.swift -o "$$root/tests"; \
+	 "$(NODE)" Tests/AndroidAccessibility/touch.mjs "$$root/tests"
 test-android-accessibility-native:
 	@set -euo pipefail; root=$$(mktemp -d /tmp/simwisp-a11y-tests.XXXXXX); \
 	 trap 'status=$$?; if [[ -n "$(TEST_OUTPUT)" ]]; then mkdir -p "$(TEST_OUTPUT)"; for f in "$$root"/*.json; do [[ ! -f "$$f" ]] || cp "$$f" "$(TEST_OUTPUT)/"; done; fi; rm -rf "$$root"; exit $$status' EXIT; \

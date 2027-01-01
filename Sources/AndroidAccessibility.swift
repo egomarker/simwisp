@@ -27,6 +27,14 @@ enum AndroidAccessibility {
         guard let number = Double(value), number.isFinite else { throw WispError("Android returned an invalid accessibility value") }
         return number
     }
+    static func hasTalkBack(_ services: String) -> Bool {
+        services.split(separator: ":").contains { component in
+            let parts = component.trimmingCharacters(in: .whitespaces).split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return false }
+            let name = parts[1].hasPrefix(".") ? String(parts[0]) + String(parts[1]) : String(parts[1])
+            return String(parts[0]) + "/" + name == talkBackService
+        }
+    }
     static func read(adb: String, serial: String,
                      using runner: Runner = { try command($0, $1, timeout: $2) }) throws -> [String: Bool] {
         let services = try run(adb, serial, ["get", "secure", "enabled_accessibility_services"], using: runner)
@@ -34,13 +42,7 @@ enum AndroidAccessibility {
         let scale = try number(run(adb, serial, ["get", "system", "font_scale"], using: runner), fallback: 1)
         let weight = try number(run(adb, serial, ["get", "secure", "font_weight_adjustment"], using: runner), fallback: 0)
         let contrast = try number(run(adb, serial, ["get", "secure", "high_text_contrast_enabled"], using: runner), fallback: 0)
-        let talkback = services.split(separator: ":").contains { component in
-            let parts = component.trimmingCharacters(in: .whitespaces).split(separator: "/", omittingEmptySubsequences: false)
-            guard parts.count == 2 else { return false }
-            let name = parts[1].hasPrefix(".") ? String(parts[0]) + String(parts[1]) : String(parts[1])
-            return String(parts[0]) + "/" + name == talkBackService
-        }
-        return [Setting.talkback.rawValue: enabled == 1 && talkback,
+        return [Setting.talkback.rawValue: enabled == 1 && hasTalkBack(services),
                 Setting.textSize.rawValue: abs(scale - 2) < 0.001,
                 Setting.boldFont.rawValue: weight >= 300,
                 Setting.highContrast.rawValue: contrast == 1]

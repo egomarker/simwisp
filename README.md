@@ -142,7 +142,7 @@ Use `make test-native-input` for inert state/ownership tests, `make test-native-
 
 ### Android emulator sound
 
-Open the speaker next to Accessibility, then turn on **Stream sound**. Sound starts off. The default is mono 12 kHz, 8-bit PCM (96 kbps before framing). Pick a quality preset or change bit depth and frequency individually. Only the format is remembered in this browser. Enabling another emulator in the tab turns the first one off. Pausing, hiding the page or losing the viewer connection stops sound; toggle it on again to resume.
+Open the speaker next to Accessibility, then turn on **Stream sound**. Sound starts off. The default is mono 12 kHz, 8-bit PCM (96 kbps before framing). Pick a quality preset or change bit depth and frequency individually. The format is remembered in this browser. Refreshing the same tab also restores sound if it was on for that emulator. If the browser blocks autoplay, tap **Resume sound**; no audio is captured while waiting. Enabling another emulator in the tab turns the first one off. Switching tabs pauses video and closes the audio stream on the Mac. When you return to the same connected viewer, sound restarts automatically only if it was on. A disconnect or closing the panel clears that choice.
 
 This streams all emulator output, including notifications. It needs a secure browser with AudioWorklet and an emulator exposing authenticated `streamAudio` on loopback. It does not record, use the Mac microphone or change video settings. Physical phones and iOS have no sound control. Run `make test-emulator-audio` with Node 22 and Chrome for isolated synthetic checks.
 
@@ -150,11 +150,17 @@ This streams all emulator output, including notifications. It needs a secure bro
 
 The Android **A11y** button opens an upward menu with four switches: **TalkBack**, **200% text size**, **Bold font**, and **High contrast**. Switch position shows state, without redundant On/Off labels or an explanatory footer. **Show TalkBack inspector** opens the existing speech/details pane. Its logcat reader remains gated on that pane being open and its stream active. The separate React Native console and iOS controls are unchanged.
 
-Settings are fetched only when the menu opens, never by startup, discovery, stats, frames, or a polling timer. A successful toggle updates only that row, without a settings readback. Failures leave the affected state unavailable until an explicit reopen. Every settings command uses the selected device's `adb -s <serial>` selector. Text size switches between 1.0/2.0, font weight between 0/300, and high-text-contrast between 0/1.
+On an Android emulator with TalkBack on, choose **A11y → TalkBack navigation**. The arrows swipe left/right (previous/next) and up/down (adjustments depend on TalkBack and the focused control). **⇅ (Two-finger scroll)** turns screen drags into two-finger swipes. **Activate** double-taps. **×** closes navigation, turns off two-finger scrolling and restores the usual buttons. The toolbar keeps its normal height even when the buttons wrap. Switching tabs keeps the open toolbar and its verified target without repeating the check. Refreshing the same tab reopens it once after the same emulator displays a frame, with a fresh check and no replayed gestures. New tabs start with sound and navigation off. Navigation does not open the inspector, change settings, or take over keyboard arrows.
+
+Simwisp checks the selected emulator, TalkBack, touch exploration and display only when you open navigation. Each arrow or **Activate** press sends a gesture directly to the same authenticated emulator gRPC endpoint using the coordinates from that check. There are no per-press ADB or process lookups, background checks or automatic retries.
+
+After rotation, an emulator restart, an Android user change or a failed gesture, choose **×** and reopen navigation to refresh the target and coordinates. If TalkBack is turned off while the toolbar is open, Android may treat gestures as ordinary swipes and taps. Delivery does not confirm a focus change or activation.
+
+The four-switch settings snapshot is fetched only when the menu opens, never by startup, discovery, stats, frames, or a polling timer. A successful toggle updates only that row, without a settings readback. Failures leave the affected state unavailable until an explicit reopen. Every settings command uses the selected device's `adb -s <serial>` selector. Text size switches between 1.0/2.0, font weight between 0/300, and high-text-contrast between 0/1.
 
 **TalkBack V1 semantics:** enabling replaces the entire enabled-accessibility-services list with TalkBack and sets accessibility_enabled to 1. Disabling deletes that list and sets accessibility_enabled to 0, disabling other accessibility services too. No services are installed automatically.
 
-Use `make test-android-accessibility` for focused fake-ADB API/command tests and isolated headless-Chrome UI tests (existing Node22/Chrome). These tests do not build/restart Simwisp or change real device settings.
+Use `make test-android-accessibility` for focused fake-ADB API/command tests, a loopback touch fixture and isolated headless-Chrome UI tests (existing Node22/Chrome). These tests do not build/restart Simwisp or change real device settings.
 
 ### Android capture and input backends
 

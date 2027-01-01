@@ -62,7 +62,7 @@ final class StreamSession: @unchecked Sendable {
     // Service replacement must join independent Android AND Native iOS sources.
     var usesScrcpy: Bool { scrcpy != nil || backendRetiring || jpeg != nil || jpegRetiring || raw != nil || rawRetiring || native != nil || nativeRetiring }
     var usesNativeCapture: Bool { iosCaptureMode == .native }
-    var requiresJoinedReplacement: Bool { usesNativeCapture || iosInputMode == .native || nativeIOSInput != nil || nativeInputRetiring }
+    var requiresJoinedReplacement: Bool { navigating || usesNativeCapture || iosInputMode == .native || nativeIOSInput != nil || nativeInputRetiring }
     private var independentCapture: String? { backendChoice.capture == .raw ? "raw" : backendChoice.capture == .jpeg ? "jpeg" : nil }
     private let physicalAndroid: Bool
     private let captureScale: AndroidCaptureScale
@@ -80,6 +80,7 @@ final class StreamSession: @unchecked Sendable {
     private var sendStarted: Double?
     private var flow: StreamFlow
     private var paused = false
+    private var resumedAt = -Double.infinity
     private var dataSaver = false
     private var fps: Int { flow.fps }
     private var quality: Int { flow.quality }
@@ -103,9 +104,17 @@ final class StreamSession: @unchecked Sendable {
     private var inputBusy = false
     private var captureHasFrame = false
     private let accessibility: AccessibilitySession
+    private let accessibilityRun: AndroidAccessibility.Runner
+    private let initialAVD: String?
+    private var navigationSession: TalkBackNavigation.Session?
+    private var navigationEpoch = 0
+    private var navigating = false
+    private var pointerDown = false
     private var started = monotonic()
     var onClose: (() -> Void)?
-    init(id: String, client: ClientConnection, request: HTTPRequest, settings: Settings, devices: Devices, input: DeviceInput, queue: DispatchQueue, lifecycle: DispatchGroup, scrcpyInstallation: @escaping ScrcpySession.Installation = ScrcpyInstallation.find, jpegInstallation: @escaping AndroidJPEGSession.Installation = AndroidJPEGSession.bundledJar, rawDiscovery: @escaping AndroidRawSession.Discovery = EmulatorRawEndpoint.discover, makeNative: @escaping NativeCapture.Factory = { NativeCapture(udid:$0) }, makeNativeInput: @escaping NativeIOSInput.Factory = { try NativeHIDTransport(udid:$0) }, headlessIOSControl: @escaping HeadlessIOSControl.Runner = { try HeadlessIOSControl.perform($0,id:$1,geometry:$2,admission:$3) }, makeCapture: @escaping (DeviceWindow) -> WindowCapture = { WindowCapture(target: $0) }) {
+    init(id: String, client: ClientConnection, request: HTTPRequest, settings: Settings, devices: Devices, input: DeviceInput, queue: DispatchQueue, lifecycle: DispatchGroup, scrcpyInstallation: @escaping ScrcpySession.Installation = ScrcpyInstallation.find, jpegInstallation: @escaping AndroidJPEGSession.Installation = AndroidJPEGSession.bundledJar, rawDiscovery: @escaping AndroidRawSession.Discovery = EmulatorRawEndpoint.discover, accessibilityRun: @escaping AndroidAccessibility.Runner = { try command($0, $1, timeout: $2) }, makeNative: @escaping NativeCapture.Factory = { NativeCapture(udid:$0) }, makeNativeInput: @escaping NativeIOSInput.Factory = { try NativeHIDTransport(udid:$0) }, headlessIOSControl: @escaping HeadlessIOSControl.Runner = { try HeadlessIOSControl.perform($0,id:$1,geometry:$2,admission:$3) }, makeCapture: @escaping (DeviceWindow) -> WindowCapture = { WindowCapture(target: $0) }) {
+        self.accessibilityRun = accessibilityRun
+        self.initialAVD = devices.device(id)?.avd
         self.makeCapture = makeCapture; self.scrcpyInstallation = scrcpyInstallation; self.jpegInstallation = jpegInstallation; self.rawDiscovery = rawDiscovery; self.makeNative = makeNative; self.makeNativeInput = makeNativeInput; self.headlessIOSControl = headlessIOSControl
         iosInputMode = .selected(request.query["input_backend"],platform:devices.device(id)?.platform ?? "")
         iosCaptureMode = .selected(request.query["capture_backend"],platform:devices.device(id)?.platform ?? "")
@@ -140,9 +149,12 @@ final class StreamSession: @unchecked Sendable {
         client.onMessage = { [weak self] text in self?.message(dictionary(Data(text.utf8))) }
         client.onClose = { [weak self] in self?.stop() }
         var capabilities: [String: Any] = ["type": "input_capabilities", "live_touch": true, "video_flow": "paced-v1"]
-        if supportsAudio {
+        if supportsEmulatorControls {
             audioViewer = UUID().uuidString
             capabilities["audio_viewer"] = audioViewer
+            // A serial alone can be reused by a different AVD between page loads.
+            if let avd = initialAVD, !avd.isEmpty, avd != id { capabilities["emulator_avd"] = avd }
+            capabilities["talkback_navigation"] = devices.adb != nil
         }
         client.sendJSON(capabilities)
         if !isAndroid { publishIOSCapture() }
@@ -178,13 +190,14 @@ final class StreamSession: @unchecked Sendable {
         }
         timer?.schedule(deadline: .now() + max(0.0001, deadline - now), leeway: .microseconds(100))
     }
-    private var supportsAudio: Bool {
+    private var supportsEmulatorControls: Bool {
         !physicalAndroid && DeviceControl.validID(id, platform: "android") && devices.device(id)?.platform == "android"
     }
 
     func attachAudio(_ request: EmulatorAudioRequest, to socket: ClientConnection) {
-        guard !closed, !client.isClosed, !paused, videoReady, supportsAudio,
-              request.id == id, request.viewer == audioViewer, request.revision > audioRevision else {
+        guard !closed, !client.isClosed, !paused, videoReady, supportsEmulatorControls,
+              devices.device(id)?.avd == initialAVD, request.id == id,
+              request.viewer == audioViewer, request.revision > audioRevision else {
             socket.close(); return
         }
         audioRevision = request.revision
@@ -199,7 +212,7 @@ final class StreamSession: @unchecked Sendable {
     private func startPendingAudio() {
         guard audio == nil, let (request, socket) = nextAudio else { return }
         nextAudio = nil
-        guard !closed, !paused, !socket.isClosed, supportsAudio else { socket.close(); return }
+        guard !closed, !paused, !socket.isClosed, supportsEmulatorControls else { socket.close(); return }
         let source = EmulatorAudio(request, client: socket, network: queue)
         audio = source
         let done = beginCaptureWork()
@@ -222,11 +235,13 @@ final class StreamSession: @unchecked Sendable {
         if now - lastHeartbeat > 8 {
             client.sendJSON(["type": "frame_heartbeat"]); client.ping(); lastHeartbeat = now
             if let audio {
-                if supportsAudio { audio.client.ping() } else { stopAudio() }
+                if supportsEmulatorControls { audio.client.ping() } else { stopAudio() }
             }
         }
         guard videoReady else { nextFrame = now + 0.25; return }
-        if !paused && (flow.unresponsive(now: now) || sendStarted.map({ now - $0 > StreamFlow.receiptTimeout }) == true) {
+        // A frozen tab may still owe receipts from the previous epoch.
+        // Keep the byte/frame limits, but don't count hidden time as a stall.
+        if !paused && now - resumedAt > StreamFlow.receiptTimeout && (flow.unresponsive(now: now) || sendStarted.map({ now - $0 > StreamFlow.receiptTimeout }) == true) {
             // TCP cannot retract old bytes. Reconnect rather than retain seconds
             // of stale video or an indefinitely blocked local write.
             client.close(); return
@@ -409,7 +424,8 @@ final class StreamSession: @unchecked Sendable {
         scrcpy=nil;let finish=scrcpyFinish;scrcpyFinish=nil;backendRetiring=true
         old.stop { [weak self] in finish?();self?.backendRetiring=false;completion();self?.reschedule() }
     }
-    private func resetAndroid() {
+    private func resetAndroidCapture() {
+        pointerDown = false
         releaseJPEG();jpegFailed=false;jpegAvailable=nil
         releaseRaw();rawFailed=false;rawAvailable=nil
         pendingInput.removeAll();input.cancel(id);backendResolved=false;captureHasFrame=false;captureFallback=nil;backendReason=nil
@@ -679,10 +695,73 @@ final class StreamSession: @unchecked Sendable {
     private func notifyError(_ message: String) {
         if lastError != message { lastError = message; client.sendJSON(["type": "capture_error", "message": message]); log("\(id): \(message)") }
     }
+    private var canOpenNavigation: Bool {
+        !client.isClosed && videoReady && accessibilityStreamReady && supportsEmulatorControls &&
+            devices.device(id)?.avd == initialAVD
+    }
+    private func cancelNavigation() {
+        navigationEpoch &+= 1
+        navigationSession = nil
+    }
+    private func navigate(_ data: [String: Any]) {
+        if data["action"] as? String == "close" { cancelNavigation(); return }
+        guard let request = data["request"] as? Int, (1...Int(Int32.max)).contains(request) else { return }
+        func reply(_ error: String?) {
+            var value: [String: Any] = ["type": "talkback_result", "request": request, "ok": error == nil]
+            if let error { value["message"] = error }
+            client.sendJSON(value)
+        }
+        // Never enqueue a gesture for a future device/frame, or interleave it
+        // with a pointer. Ordinary input waits only for the current gesture.
+        guard !paused, data.count == 3, let action = TalkBackNavigation.Action(rawValue: data["action"] as? String ?? ""),
+              action == .open ? canOpenNavigation : navigationSession != nil else {
+            reply("TalkBack navigation requires an active Android emulator. Reopen navigation."); return
+        }
+        guard !inputBusy, pendingInput.isEmpty, !pointerDown else {
+            reply("Finish the current input before using TalkBack navigation."); return
+        }
+        if action == .open { cancelNavigation() }
+        inputBusy = true; navigating = true
+        // Never start a delayed touch after the browser gives up (6s). Leave
+        // room for the transport's 2s limit and release on cancellation.
+        let deadline = monotonic() + 3.5
+        let epoch = navigationEpoch, session = navigationSession, finish = beginCaptureWork()
+        nativeInputWorker.async { [self] in
+            // While sending, only honor cancellation and the deadline. The
+            // toolbar owns its original endpoint and coordinates until closed.
+            func active() -> Bool {
+                queue.sync { navigationEpoch == epoch && !client.isClosed && monotonic() < deadline }
+            }
+            let result = Result { () -> TalkBackNavigation.Session in
+                if let session {
+                    try session.perform(action, serial: id, active: active)
+                    return session
+                }
+                guard action == .open, let adb = devices.adb else { throw TalkBackNavigation.Failure.target }
+                return try TalkBackNavigation.open(serial: id, adb: adb, discover: rawDiscovery,
+                                                   run: accessibilityRun, active: active)
+            }
+            queue.async { [self] in
+                navigating = false; inputBusy = false
+                defer { finish(); drainInput() }
+                guard !closed, navigationEpoch == epoch else { return }
+                switch result {
+                case .success(let verified) where action != .open || canOpenNavigation:
+                    navigationSession = verified; reply(nil)
+                case .failure(let error as TalkBackNavigation.Failure):
+                    cancelNavigation(); reply(error.message)
+                default:
+                    cancelNavigation(); reply(TalkBackNavigation.Failure.target.message)
+                }
+            }
+        }
+    }
     private func message(_ data: [String: Any]) {
         guard !closed, let type = data["type"] as? String else { return }
         defer { reconcileAccessibility(); reschedule() }
-        if type == "video_ready" {
+        if type == "talkback" {
+            navigate(data)
+        } else if type == "video_ready" {
             guard data["flow"] as? String == "paced-v1" else {
                 notifyError("Streaming protocol updated; reload the browser page."); return
             }
@@ -715,10 +794,31 @@ final class StreamSession: @unchecked Sendable {
                 if changed { backendSettingsAt = monotonic() + 0.35 }
             }
             if let value = data["data_saver"] as? Bool, value != dataSaver { dataSaver = value; requestKeyframe() }
-            if let value = data["stream_paused"] as? Bool, value != paused { paused = value; if paused { stopAudio() }; releaseIOSInput(); if iosInputMode == .native { if !value {iosInputFailed=false;iosInputReason=nil};iosInputEffective=iosInputFailed ? "unavailable":(value ? "paused":"idle");publishIOSCapture() }; requestKeyframe(newEpoch: true); if isAndroid { resetAndroid() }; if iosCaptureMode == .native { releaseNative();nativeFailed=false;nativeReason=nil;nativeEffective="starting";publishIOSCapture() } }
+            if let value = data["stream_paused"] as? Bool, value != paused {
+                paused = value
+                if paused {
+                    stopAudio()
+                    // Cancel in-flight input, not a verified toolbar's target.
+                    if data["tab_hidden"] as? Bool == true { navigationEpoch &+= 1 }
+                    else { cancelNavigation() }
+                } else { resumedAt = monotonic() }
+                releaseIOSInput()
+                if iosInputMode == .native { if !value {iosInputFailed=false;iosInputReason=nil};iosInputEffective=iosInputFailed ? "unavailable":(value ? "paused":"idle");publishIOSCapture() }
+                requestKeyframe(newEpoch: true)
+                if isAndroid { resetAndroidCapture() }
+                if iosCaptureMode == .native { releaseNative();nativeFailed=false;nativeReason=nil;nativeEffective="starting";publishIOSCapture() }
+            }
+            if !paused, videoReady, audioViewer != nil, data["stream_paused"] as? Bool == false,
+               let revision = data["audio_resume"] as? Int, revision > audioRevision {
+                // Reject late opens sent before the pause, even on another socket.
+                audioRevision = revision
+                client.sendJSON(["type": "audio_ready", "revision": revision])
+            }
             if let value = data["accessibility_enabled"] as? Bool { accessibility.update(paneOpen: value, streamActive: value && accessibilityStreamReady, subscription: data["accessibility_subscription"] as? Int) }
         } else {
             guard DeviceInput.supportedTypes.contains(type) else { return }
+            if type == "touch_down" { pointerDown = true }
+            if type == "touch_up" { pointerDown = false }
             if type == "touch_move", pendingInput.last?["type"] as? String == "touch_move" { pendingInput[pendingInput.count - 1] = data }
             else if pendingInput.count < 128 { pendingInput.append(data) }
             else { client.close(); return }
@@ -835,7 +935,7 @@ final class StreamSession: @unchecked Sendable {
     }
     func stop(completion: @escaping () -> Void = {}) {
         if !closed {
-            closed = true; stopAudio(); accessibility.stop()
+            closed = true; cancelNavigation(); stopAudio(); accessibility.stop()
             timer?.cancel(); timer = nil; pendingInput.removeAll(); releaseIOSInput(); input.cancel(id); releaseAndroid(); releaseJPEG(); releaseRaw(); releaseNative(); releaseCapture(); onClose?(); onClose = nil
         }
         // Await only this device's capture work, including an in-flight configure.

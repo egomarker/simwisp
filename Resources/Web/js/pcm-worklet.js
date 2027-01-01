@@ -11,6 +11,8 @@ class EmulatorPCM extends AudioWorkletProcessor {
     this.wait = 0;
     this.playing = false;
     this.port.onmessage = ({ data }) => {
+      // The context can outlive this node across a visibility pause.
+      if (data === null) { this.stopped = true; return; }
       const samples = bits === 8 ? new Uint8Array(data) : new Int16Array(data);
       const count = samples.length, capacity = this.ring.length;
       if (!this.used) this.wait = Math.ceil(sampleRate * .060);
@@ -31,6 +33,7 @@ class EmulatorPCM extends AudioWorkletProcessor {
   }
 
   process(_, outputs) {
+    if (this.stopped) return false;
     const out = outputs[0][0]; // Web Audio zero-fills every render quantum.
     if (!this.used) return true;
     // Also play isolated clicks shorter than the jitter target.

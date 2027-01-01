@@ -26,7 +26,7 @@ function productionWiringModule() {
     "import { backendIcon } from './android-backends.js';",
     "const simPanels=new Map(); const termOpen=false; const isMobileViewport=()=>false; const esc=s=>s; const setFocusedPanel=()=>{};",
     "const deviceActionMessage=(...args)=>window.wiringErrors.push(args); const openDeviceConsole=()=>{throw Error('Wrong console opened');};",
-    pill,visibility,
+    pill,visibility,"export "+take('function sizeFrame(panel) {','\n}'),
     "export function install(udid='emulator-5554') { const panelEl=document.createElement('section');panelEl.className='sim-panel';panelEl.dataset.udid=udid;panelEl.style.cssText='position:fixed;left:12px;top:12px;width:460px;height:700px;display:flex;flex-direction:column';const stage=document.createElement('div');stage.className='sim-stage';stage.textContent='Isolated UI fixture — no real device';stage.style.cssText='display:grid;place-items:center;flex:1';const pill=createPill(udid,'Inert Android fixture','android');panelEl.append(stage,pill);document.body.append(panelEl);const panel={panelEl,pillEl:pill,accessibility:null,accessibilityMenu:null,stream:{updateSettings:v=>{window.wiringSettings.push(v);window.wiringSettingsByDevice?.set(udid,v);}}};simPanels.set(udid,panel);const button=pill.querySelector('[data-action=accessibility]');",
     wiring,
     "return {panel,button,menu:document.getElementById(button.getAttribute('aria-controls')),close:()=>{panel.accessibility?.setOpen(false);panel.accessibilityMenu.destroy();simPanels.delete(udid);panelEl.remove();}};}",
@@ -88,6 +88,170 @@ async function setup(){
   })()`);
 }
 const open = async (who='a') => { await ev(`${who}.ui.open(true,true)`);await until(who+' snapshot',()=>ev(`${who}.menu.querySelector(".android-a11y-settings").getAttribute('aria-busy')==='false'`)); };
+// Use the real menu wiring, sizeFrame, CSS and SimStream message path. The only
+// sockets a page can construct in this phase are in-memory recording fakes.
+async function navigation() {
+  await setup();
+  await ev(`(async () => {
+    for (const x of fixtures) { x.ui.destroy(); x.pill.remove(); }
+    window.wiringErrors=[]; window.wiringSettings=[];
+    const { install, sizeFrame } = await import('/js/app-wiring-fixture.js');
+    const { SimStream } = await import('/js/stream.js');
+    window.WebSocket = class {
+      static OPEN=1; readyState=1; calls=[]; input=[];
+      constructor(url) { this.url=url; window.lastSocket=this; }
+      send(raw) {
+        const msg=JSON.parse(raw);
+        if (msg.type==='talkback') this.calls.push(msg);
+        else if (['accessibility_swipe','tap','drag','touch_down','touch_move','touch_up'].includes(msg.type)) this.input.push(msg);
+      }
+      receive(msg) { this.onmessage({data:JSON.stringify(msg)}); }
+      close() { this.readyState=3; this.onclose?.(); }
+    };
+    const device = install('usb-fixture');
+    window.physicalNav = !!device.menu.querySelector('[data-action=talkback-navigation]'); device.close();
+    function make(id) {
+      const x=install(id), p=x.panel, pill=p.pillEl;
+      p.platform='android'; p.stageEl=p.panelEl.querySelector('.sim-stage');
+      p.stageEl.style.cssText=''; p.frameEl=document.createElement('div'); p.frameEl.className='device-frame';
+      p.canvasEl=document.createElement('canvas'); p.canvasEl.width=1080; p.canvasEl.height=2400;
+      p.frameEl.append(p.canvasEl); p.stageEl.replaceChildren(p.frameEl);
+      p.stream=new SimStream(id,p.canvasEl,{ navigation:p.accessibilityMenu.navigation });
+      const ctx=p.canvasEl.getContext('2d'); ctx.fillStyle='#efece5'; ctx.fillRect(0,0,1080,2400);
+      ctx.fillStyle='#377365'; ctx.fillRect(24,60,1032,220); ctx.fillRect(24,2184,1032,142);
+      const socket=window.lastSocket; socket.onopen();
+      x.socket=socket; x.entry=x.menu.querySelector('[data-action=talkback-navigation]');
+      x.bar=pill.querySelector('.talkback-bar'); x.actions=pill.querySelector('.panel-actions');
+      x.scroll=x.bar.querySelector('.talkback-scroll');
+      x.tools=pill.querySelector('.talkback-tools'); x.gesture=name=>x.bar.querySelector('[data-gesture='+name+']');
+      x.reply=(ok=true,request=socket.calls.at(-1).request)=>socket.receive({type:'talkback_result',request,ok,message:ok?null:'Check touch exploration.'});
+      x.measure=()=>{
+        sizeFrame(p);
+        const box=el=>{const {x,y,width,height}=el.getBoundingClientRect();return {x,y,width,height}};
+        return {frame:box(p.frameEl),stage:box(p.stageEl),pill:box(pill),live:box(pill.querySelector('.panel-telemetry')),actions:box(x.actions)};
+      };
+      return x;
+    }
+    window.n=make('emulator-5554'); window.peer=make('emulator-5556');
+    peer.panel.panelEl.style.display='none';
+    window.capable=socket=>socket.receive({type:'input_capabilities',video_flow:'paced-v1',talkback_navigation:true});
+    window.settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
+  })()`);
+  const entry = async () => {
+    await ev('n.button.click()');
+    await until('navigation menu read',()=>ev('!n.menu.hidden && !n.entry.disabled'));
+    await ev('n.entry.click()');
+  };
+  await check('Emulator only, no eager reads or gestures', `!physicalNav && !iosPill.querySelector('.talkback-bar') && n.bar.hidden && peer.bar.hidden && !n.socket.calls.length && !peer.socket.calls.length && n.entry && n.entry!==n.panel.accessibilityMenu.inspectorButton`);
+  await entry();
+  await check('No capability: remain in the popup',`!n.menu.hidden && n.bar.hidden && !n.socket.calls.length && n.menu.textContent.includes('supported emulator')`);
+  await ev('capable(n.socket); capable(peer.socket); n.entry.click()');
+  await check('Disabled TalkBack is not implicitly enabled',`!n.menu.hidden && n.bar.hidden && !n.socket.calls.length && n.menu.textContent.includes('Turn on TalkBack')`);
+  await ev('n.panel.accessibilityMenu.open(false)'); states.get('emulator-5554').talkback=true;
+  await check('Scroll and close are named icons only in navigation', `
+    !n.actions.querySelector('[data-action="two-finger"], .talkback-scroll') &&
+    n.tools.querySelector('svg') && !n.tools.textContent.trim() && n.tools.getAttribute('aria-label')==='Close TalkBack navigation' &&
+    n.scroll.querySelector('svg') && !n.scroll.textContent.trim() && n.scroll.getAttribute('aria-label')==='Two-finger scroll'`);
+  const cases = [[360,748,336],[390,844,366],[462,951,438],[834,1194,544],[844,390,820],[1194,834,904],[1440,900,550],[1440,900,260]];
+  const frames=[];
+  const png=async clip=>(await cdp('Page.captureScreenshot',{format:'png',clip:{...clip,scale:1}})).data;
+  for(const [width,height,panel] of cases) {
+    const label=`${width}x${height} panel ${panel}`;
+    await cdp('Emulation.setTouchEmulationEnabled',{enabled:width<1200});
+    await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await ev(`n.panel.panelEl.style.cssText='position:fixed;left:12px;top:12px;width:${panel}px;height:${height-24}px';settle()`);
+    // Compare with the pre-feature DOM too, not just two states of a new wrapper.
+    const original=await ev(`(()=>{const slot=n.actions.parentElement;slot.replaceWith(n.actions);const result=n.measure();n.actions.replaceWith(slot);slot.prepend(n.actions);return result})()`);
+    assert.deepEqual(await ev('n.measure()'), original, label+' unchanged normal layout');
+    const before=await png(original.frame);
+    await entry();
+    await check(label+' preflight only',`n.menu.hidden && !n.bar.hidden && n.actions.inert && n.socket.calls.at(-1).action==='open' && document.activeElement===n.gesture('previous')`);
+    await ev('n.reply();settle()');
+    const after=await ev('n.measure()');
+    assert.deepEqual(after,original,label+' original frame, stage, status and toolbar');
+    await check(label+' identical emulator pixels',before===await png(after.frame));
+    await check(label+' equal toolbar height, all controls visible and operable',`(()=>{
+      const area=n.actions.getBoundingClientRect(),bar=n.bar.getBoundingClientRect();
+      const buttons=[...n.bar.querySelectorAll('button')];
+      return area.height===bar.height && area.top===bar.top && buttons.length===7 &&
+        buttons[4]===n.gesture('decrease') && buttons[5]===n.scroll && buttons[6]===n.gesture('activate') && buttons.every(b=>{
+        const r=b.getBoundingClientRect();return r.width>=30 && r.height>=32 && r.left>=area.left && r.right<=area.right && r.top>=area.top && r.bottom<=area.bottom && b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) && (b.textContent.trim() || b.getAttribute('aria-label'));
+      });
+    })()`);
+    if(process.env.TEST_OUTPUT)fs.writeFileSync(path.join(process.env.TEST_OUTPUT,`bar-${width}-${panel}.png`),Buffer.from(await png(after.pill),'base64'));
+    frames.push({width,height,panel,frame:after.frame,bar:after.actions.height});
+    await ev('n.scroll.click();settle()');
+    await check(label+' toggle highlights without moving controls', `n.scroll.getAttribute('aria-pressed')==='true' &&
+      getComputedStyle(n.scroll).backgroundColor!==getComputedStyle(n.tools).backgroundColor &&
+      n.socket.calls.at(-1).action==='open' && n.bar.offsetHeight===n.actions.offsetHeight`);
+    if(process.env.TEST_OUTPUT)fs.writeFileSync(path.join(process.env.TEST_OUTPUT,`scroll-${width}-${panel}.png`),Buffer.from(await png(after.pill),'base64'));
+    await ev('n.tools.click();settle()');
+    await check(label+' Close resets scrolling, restores original controls and focus',`n.scroll.getAttribute('aria-pressed')==='false' && n.bar.hidden && !n.actions.inert && document.activeElement===n.button && n.socket.calls.at(-1).action==='close'`);
+    assert.deepEqual(await ev('n.measure()'), original, label+' restored layout');
+  }
+  await check('Includes wrapped and single-row originals',frames.some(f=>f.bar>60)&&frames.some(f=>f.bar<=46));
+  if(process.env.TEST_OUTPUT)fs.writeFileSync(path.join(process.env.TEST_OUTPUT,'navigation-layout.json'),JSON.stringify(frames,null,2));
+  await entry();
+  await ev(`n.scroll.click();n.gesture('activate').click();n.reply(true,1)`);
+  await check('Scroll unavailable during open',`n.scroll.getAttribute('aria-disabled')==='true' && n.scroll.getAttribute('aria-pressed')==='false'`);
+  await check('Pending preflight blocks taps and ignores stale results',`n.socket.calls.at(-1).action==='open' && n.bar.getAttribute('aria-busy')==='true'`);
+  await ev(`n.reply();n.panel.panelEl.style.width='545px';settle()`);
+  await check('Resize while open follows single-row tools',`n.bar.offsetHeight===n.actions.offsetHeight && n.bar.offsetHeight<60`);
+  // Exercise the real pointer handlers against the fixture socket, not an emulator.
+  const key=async (key,code,id)=>{
+    for (const type of ['keyDown','keyUp']) await cdp('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:id});
+  };
+  const drag=async () => {
+    const {x,y,width,height}=await ev('n.panel.canvasEl.getBoundingClientRect().toJSON()');
+    const mouse=(type,fraction,buttons)=>cdp('Input.dispatchMouseEvent',{type,button:'left',buttons,clickCount:1,x:x+width/2,y:y+height*fraction});
+    await mouse('mousePressed',.75,1); await mouse('mouseMoved',.25,1); await mouse('mouseReleased',.25,0);
+  };
+  await ev(`n.gesture('decrease').focus()`);
+  await key('Tab','Tab',9);
+  await check('Tab from down arrow focuses scroll',`document.activeElement===n.scroll && getComputedStyle(n.scroll).outlineStyle==='solid'`);
+  await key(' ','Space',32);
+  await check('Space toggles only this panel, without sending a gesture',`n.scroll.getAttribute('aria-pressed')==='true' && peer.scroll.getAttribute('aria-pressed')==='false' && !n.socket.input.length && n.socket.calls.at(-1).action==='open'`);
+  await drag();
+  await check('A drag sends one upward accessibility swipe',`n.socket.input.length===1 && n.socket.input[0].type==='accessibility_swipe' && n.socket.input[0].y1>n.socket.input[0].y2 && !peer.socket.input.length`);
+  await ev('n.scroll.click()'); await drag();
+  await check('Toggling off restores regular drags',`n.socket.input.length===2 && n.socket.input[1].type==='drag'`);
+  await ev('n.scroll.focus()'); await key('Tab','Tab',9);
+  await check('Tab from scroll focuses Activate',`document.activeElement===n.gesture('activate')`);
+  await ev(`n.panel.panelEl.style.width='260px';peer.panel.panelEl.style.left='340px';peer.panel.panelEl.style.display='flex';settle()`);
+  await check('Resize while open follows wrapped tools',`n.bar.offsetHeight===n.actions.offsetHeight && n.bar.offsetHeight>60`);
+  for(const action of ['previous','next','increase','decrease','activate']) {
+    await check('Exact isolated gesture '+action,`(()=>{
+      const count=n.socket.calls.length, b=n.gesture('${action}');b.click();b.click();const msg=n.socket.calls.at(-1);n.reply();
+      return n.socket.calls.length===count+1 && msg.action==='${action}' && Object.keys(msg).sort().join(',')==='action,request,type' && b.getAttribute('aria-label') && !b.hasAttribute('aria-disabled') && peer.bar.hidden && !peer.socket.calls.length;
+    })()`);
+  }
+  await check('No global arrow binding',`document.querySelector('#outside').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true})) && n.socket.calls.at(-1).action==='activate'`);
+  await check('Tab switch retains navigation without re-opening or replaying an interrupted gesture', `(()=>{
+    const count=n.socket.calls.length;
+    n.gesture('next').click(); const pending=n.socket.calls.at(-1).request;
+    n.panel.stream.updateSettings({stream_paused:true,tab_hidden:true});
+    n.panel.stream.updateSettings({stream_paused:false,tab_hidden:false});
+    n.reply(false,pending);
+    return !n.bar.hidden && n.actions.inert && !n.bar.querySelector('.talkback-error').textContent &&
+      !n.gesture('next').hasAttribute('aria-disabled') && n.socket.calls.length===count+1;
+  })()`);
+  await ev(`n.gesture('previous').focus()`);
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await check('Keyboard focus visible on Next',`document.activeElement===n.gesture('next') && getComputedStyle(document.activeElement).outlineStyle==='solid'`);
+  await ev(`n.scroll.click();n.gesture('next').click();n.reply(false);n.gesture('activate').click()`);
+  await check('Delivery failure: scrolling reset, close available',`n.scroll.getAttribute('aria-pressed')==='false' && n.bar.textContent.includes('Check touch exploration') && document.activeElement===n.tools && n.socket.calls.at(-1).action==='next'`);
+  await ev('n.tools.click()');await entry();await ev(`n.reply();n.panel.stream.updateSettings({stream_paused:true})`);
+  await check('Non-tab pause closes controls', 'n.bar.hidden && !n.actions.inert');
+  await ev('n.panel.stream.updateSettings({stream_paused:false})'); await entry();
+  await ev('n.panel.stream.updateSettings({stream_paused:true,tab_hidden:true}); n.reply(true,n.socket.calls.at(-2).request)');
+  await check('Tab switch during verification rejects a stale open', 'n.bar.hidden && !n.actions.inert');
+  await ev(`n.panel.stream.updateSettings({stream_paused:false})`);await entry();await ev(`n.socket.close();n.reply()`);
+  await check('Disconnect rejects stale success', 'n.bar.hidden && !n.actions.inert');
+  await check('No settings changes, inspector, or second-panel actions',requests.every(r=>r.id==='emulator-5554'&&r.method==='GET') && await ev('!n.panel.accessibility && !peer.socket.calls.length'));
+  await ev('for(const x of [n,peer]) { x.panel.stream.destroy(); x.close(); }');
+}
+
 async function core(){
   await setup();await sleep(180);
   await check('construction has zero settings reads and no sockets','readCalls.length===0&&writeCalls.length===0&&socketAttempts===0');
@@ -332,7 +496,7 @@ try {
   ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
   ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}else if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params);});
   await cdp('Runtime.enable');await cdp('Page.enable');await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});await until('page',()=>ev('document.readyState==="complete"'));
-  for(const [phase,run] of Object.entries({core,lifecycle,layout,wiring,feedbackLoading,feedbackInspector,switchRegion})) {
+  for(const [phase,run] of Object.entries({core,lifecycle,layout,wiring,feedbackLoading,feedbackInspector,switchRegion,navigation})) {
     if(process.env.ANDROID_A11Y_UI_PHASE&&process.env.ANDROID_A11Y_UI_PHASE!==phase)continue;
     currentPhase=phase;checks=[];const beforeExceptions=exceptions.length;
     try{await run();await check('no browser exceptions',exceptions.length===beforeExceptions);if(process.env.TEST_OUTPUT)fs.writeFileSync(path.join(process.env.TEST_OUTPUT,'ui-'+phase+'.json'),JSON.stringify({passed:true,checks,fakeAPI:true,productService:false},null,2));console.log('Android accessibility '+phase+': '+checks.length+' checks PASS');}

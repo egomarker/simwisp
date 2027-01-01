@@ -820,6 +820,34 @@
 .android-a11y-request-status{padding:8px 10px 5px;font-size:11px;line-height:1.5;color:var(--text-secondary);overflow-wrap:anywhere}
 .android-a11y-request-status:empty{display:none}.android-a11y-request-status.error{color:var(--error)}
 /* Emulator sound uses the same popover, divider, and switch as Accessibility. */
+.sound-resume {
+  position:absolute; z-index:2; inset:0; margin:auto;
+  width:196px; max-width:100%; height:max-content; container-type:inline-size;
+  display:flex; border:1px solid rgb(255 255 255 / 19%); border-radius:24px;
+  background:linear-gradient(#34343e, #23232b);
+  box-shadow:0 5px 14px rgb(8 9 26 / 19%), 0 1.5px 3px rgb(8 9 26 / 15%);
+}
+.sound-resume button {
+  display:flex; align-items:center; justify-content:center; min-width:44px; min-height:46px;
+  border:0; padding:0; background:transparent; color:white; cursor:pointer;
+}
+.sound-resume button:first-child {
+  flex:1; gap:8px; padding:4px 6px 4px 10px; border-radius:23px 0 0 23px;
+  font-size:14px; font-weight:700; line-height:1.25; letter-spacing:-.18px; overflow-wrap:anywhere;
+}
+.sound-resume button:first-child svg { color:#ff9b65 }
+.sound-resume button:last-child { position:relative; flex:0 0 44px; border-radius:0 23px 23px 0; color:#e1e1e8 }
+.sound-resume button:last-child::before {
+  content:""; position:absolute; left:0; height:18px; border-left:1px solid rgb(255 255 255 / 22%);
+}
+.sound-resume svg { pointer-events:none; flex:none }
+.sound-resume button:hover { background:rgb(255 255 255 / 8%) }
+.sound-resume button:active { background:rgb(255 255 255 / 14%) }
+.sound-resume button:focus-visible { outline:2px solid #ff9b65; outline-offset:-3px }
+@container (max-width: 143px) {
+  .sound-resume button:first-child { padding-inline:6px }
+  .sound-resume button:first-child svg { display:none }
+}
 .sound-trigger.audible { color:var(--success); background:var(--success-bg) }
 .sound-trigger:not(.audible) .sound-on, .sound-trigger.audible .sound-off,
 .sound-menu [aria-checked=false] .sound-on, .sound-menu [aria-checked=true] .sound-off { display:none }
@@ -829,3 +857,50 @@
 .sound-menu footer { padding-block:8px; color:var(--text-secondary); font-size:11px; font-variant-numeric:tabular-nums }
 .a11y-toggle[aria-expanded=true]{background:var(--accent-bg);color:var(--accent);border-color:var(--accent-border)}
 @media(max-width:700px){.android-a11y-row{min-height:50px}}
+
+/* The original actions still size the slot, never the navigation buttons. */
+.action-slot { position: relative; container-type: inline-size; }
+.action-slot > .panel-actions[inert] { visibility: hidden; }
+.talkback-bar[hidden], .talkback-error:empty { display: none; }
+.talkback-bar {
+  position: absolute; inset: 0; max-width: 416px; margin-inline: auto;
+  display: grid; grid-template-columns: 1fr 2fr 2fr 1fr 94px; gap: 8px;
+}
+.talkback-bar button, .talkback-pair {
+  display: flex; align-items: center; justify-content: center; min-width: 0;
+  border: 1px solid var(--border-strong); border-radius: 9px;
+  background: var(--bg-stage); color: var(--text-primary);
+}
+.talkback-bar button {
+  cursor: pointer; touch-action: manipulation; gap: 4px; padding: 0;
+  font: 600 13px var(--font-sans);
+}
+.talkback-pair { align-items: stretch; position: relative; }
+.talkback-pair::after {
+  content: ''; pointer-events: none; position: absolute; inset: 20% 50% 20% auto;
+  width: 1px; background: var(--border-strong);
+}
+.talkback-pair button { flex: 1; background: transparent; border: 0; }
+.talkback-bar button:hover { background: var(--bg-active); }
+.talkback-bar button:active { color: var(--accent); background: var(--accent-bg); }
+.talkback-bar .talkback-scroll[aria-pressed="true"] {
+  color: var(--accent); background: var(--accent-bg); border-color: var(--accent);
+}
+.talkback-bar button[data-gesture="activate"] { color: var(--on-accent); background: var(--accent); border-color: transparent; }
+.talkback-bar button[data-gesture="activate"]:hover:not(:active, [aria-disabled="true"]) {
+  background: var(--accent-hover);
+}
+.talkback-bar button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.talkback-bar [aria-disabled="true"] { opacity: .58; cursor: wait; }
+.talkback-error { grid-column: 2 / -1; align-self: center; white-space: normal; font-size: 11px; line-height: 1.2; }
+.talkback-bar:has(.talkback-error:not(:empty)) > :not(.talkback-tools, .talkback-error) { display: none; }
+@container (max-width: 350px) {
+  .talkback-bar { grid-template-columns: 1fr 2fr 2fr 1fr 70px; gap: 5px; }
+  .talkback-bar button { font-size: 12px; }
+  .talkback-bar [data-gesture="activate"] svg { display: none; }
+}
+@container (max-width: 284px) {
+  .talkback-bar { grid-template-columns: 1fr 2fr 2fr 1fr 1fr; gap: 3px; }
+  .talkback-bar [data-gesture="activate"] svg { display: block; }
+  .talkback-bar [data-gesture="activate"] span { display: none; }
+}

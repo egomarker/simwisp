@@ -631,7 +631,7 @@ function toggleDevice(udid, name, w, h, platform) {
   closeMobileSidebar();
 }
 
-function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = false) {
+function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = false, reloadControls = null) {
   if (simPanels.has(udid)) {
     if (!refreshDevicesOnFirstFrame) { setFocusedPanel(udid); return; }
     // A previous same-UUID view/decoder must never satisfy the new boot's gate.
@@ -691,7 +691,7 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
     platform, physical, headless, refreshDevicesOnFirstFrame,
     pendingHeadlessBoot: refreshDevicesOnFirstFrame ? _pendingBoots.get(udid) : null,
     accessibility: null, accessibilityMenu: null, backends: null,
-    ro: null, appearMode: 'dark', twoFingerMode: false,
+    ro: null, appearMode: 'dark',
   };
   simPanels.set(udid, panel);
   if (platform === 'android') {
@@ -701,6 +701,7 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
     const speaker = pillEl.querySelector('[data-action="sound"]');
     if (speaker) panel.sound = new EmulatorSound(speaker, udid, identity);
     panel.accessibilityMenu = new AndroidAccessibilityMenu(button, {
+      navigation: !panel.physical && /^emulator-[1-9][0-9]{0,4}$/.test(udid),
       read: () => fetchAndroidAccessibility(udid),
       write: (setting, enabled) => setAndroidAccessibility(udid, setting, enabled),
       toggleInspector: async () => {
@@ -737,6 +738,9 @@ function addSimPanel(udid, name, w, h, platform, refreshDevicesOnFirstFrame = fa
   // ── Stream ──
   panel.stream = new SimStream(udid, canvasEl, {
     sound: panel.sound,
+    reloadControls,
+    onControlsChange: () => saveSession(),
+    navigation: panel.accessibilityMenu?.navigation,
     fps:     parseInt(fpsSlider.value),
     quality: parseInt(qualSlider.value),
     data_saver: dsBtn.classList.contains('active'),
@@ -1001,10 +1005,12 @@ function updatePanelStats(udid, stats) {
 }
 
 function updateStreamVisibility() {
-  const paused = document.hidden || (isMobileViewport() && termOpen);
+  const terminal = isMobileViewport() && termOpen;
+  const paused = document.hidden || terminal;
   simPanels.forEach(p => {
     p.accessibility?.setActive(!paused);
-    p.stream?.updateSettings({ stream_paused: paused, accessibility_enabled: !paused && p.accessibility?.isOpen === true, accessibility_subscription: p.accessibility?.subscription ?? 0 });
+    p.stream?.updateSettings({ stream_paused: paused, tab_hidden: document.hidden && !terminal,
+      accessibility_enabled: !paused && p.accessibility?.isOpen === true, accessibility_subscription: p.accessibility?.subscription ?? 0 });
   });
 }
 
@@ -1056,9 +1062,6 @@ function createPill(udid, name, platform, physical = false) {
       </svg>
     </button>
     <div class="pill-sep"></div>
-    ${udid.startsWith('emulator-')
-      ? '<button class="pill-btn" data-action="two-finger" title="TalkBack scroll (ADB swipe)" aria-pressed="false">2F</button>'
-      : ''}
     ${platform === 'android' ? '<button class="pill-btn a11y-toggle" data-action="accessibility" title="Android accessibility" aria-haspopup="dialog" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7" r="1"/><path d="m7 10 5 1 5-1M12 11v4m0 0-3 3m3-3 3 3"/></svg><span>A11y</span></button>' : ''}
     ${platform === 'android' && !physical && /^emulator-[1-9][0-9]{0,4}$/.test(udid)
       ? '<button type="button" class="pill-btn sound-trigger" data-action="sound" aria-label="Sound"></button>' : ''}
@@ -1114,17 +1117,6 @@ function createPill(udid, name, platform, physical = false) {
         btn.title = light ? 'Switch simulator to dark appearance' : 'Switch simulator to light appearance';
         btn.setAttribute('aria-label', btn.title);
         panel.stream?.send({ type: 'appearance', mode: panel.appearMode });
-        break;
-      }
-      case 'two-finger': {
-        if (!panel) break;
-        panel.twoFingerMode = !panel.twoFingerMode;
-        panel.stream?.setTwoFinger(panel.twoFingerMode);
-        btn.classList.toggle('active', panel.twoFingerMode);
-        btn.setAttribute('aria-pressed', String(panel.twoFingerMode));
-        btn.title = panel.twoFingerMode
-          ? 'TalkBack scroll (ADB swipe): ON'
-          : 'TalkBack scroll (ADB swipe)';
         break;
       }
       case 'kbd': {
@@ -1367,38 +1359,86 @@ termResizeHandle.addEventListener('pointermove', event => {
   updateViewportVars();
 });
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(name => termResizeHandle.addEventListener(name, () => { termDrag = null; }));
-window.addEventListener('pagehide', () => { metroDisposed=true;metroDiscovery.destroy();picker?.close();simPanels.forEach(p=>{p.accessibility?.setOpen(false);p.accessibilityMenu?.destroy();p.stream?.destroy();});persistTerminalTabs();termTabs.forEach(tab=>tab.controller?.destroy({terminate:false}));terminalResizeObserver?.disconnect(); });
+// A browser may tear down sockets before pagehide. Teardown is not an Off click.
+let leavingPage = false;
+window.addEventListener('beforeunload', () => { leavingPage = true; });
+window.addEventListener('pagehide', () => {
+  leavingPage = true;
+  metroDisposed = true; metroDiscovery.destroy(); picker?.close();
+  simPanels.forEach(p => { p.accessibility?.setOpen(false); p.accessibilityMenu?.destroy(); p.stream?.destroy(); });
+  persistTerminalTabs(); termTabs.forEach(tab => tab.controller?.destroy({ terminate: false }));
+  terminalResizeObserver?.disconnect();
+});
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 // ── Session persistence ───────────────────────────────────────────────────────
 const _SESSION_KEY = 'simwispSession';
+const _PANEL_SESSIONS = 'simwisp.panelSessions';
+const urlUdid = new URLSearchParams(location.search).get('view');
+let restoringPanels = false;
+
+// Keep the ordinary video defaults shared. A tab with enabled controls gets
+// its own copy of the video session so a second tab cannot take over sound.
+function panelSessions() {
+  try {
+    const states = JSON.parse(localStorage.getItem(_PANEL_SESSIONS));
+    if (Array.isArray(states)) return states;
+  } catch { /* Optional browser storage. */ }
+  return [];
+}
 
 function saveSession() {
+  if (leavingPage || restoringPanels) return;
   try {
-    localStorage.setItem(_SESSION_KEY, JSON.stringify({
+    const session = {
       openUdids:   [...simPanels.keys()],
       termOpen, termPinned,
       fps:         parseInt(fpsSlider.value),
       quality:     parseInt(qualSlider.value),
       dataSaver:   dsBtn.classList.contains('active'),
-    }));
+    };
+    localStorage.setItem(_SESSION_KEY, JSON.stringify(session));
+    const controls = {};
+    for (const [id, panel] of simPanels) {
+      const state = panel.stream?.reloadControls;
+      if (state) controls[id] = state;
+    }
+    let entry = history.state?.simwispPanel;
+    const enabled = Object.keys(controls).length > 0;
+    if (!enabled && !entry) return;
+    if (!entry) {
+      entry = crypto.randomUUID();
+      history.replaceState({ ...history.state, simwispPanel: entry }, '');
+    }
+    const sessions = panelSessions().filter(s => s?.entry !== entry);
+    if (enabled) sessions.unshift({ ...session, entry, view: urlUdid, controls });
+    if (sessions.length) localStorage.setItem(_PANEL_SESSIONS, JSON.stringify(sessions.slice(0, 16)));
+    else localStorage.removeItem(_PANEL_SESSIONS);
   } catch { /* storage full or private mode */ }
 }
 
 function restoreSession() {
-  try { return JSON.parse(localStorage.getItem(_SESSION_KEY)); } catch { return null; }
+  try {
+    const entry = history.state?.simwispPanel;
+    const own = entry && panelSessions().find(s => s?.entry === entry && s.view === urlUdid && Array.isArray(s.openUdids));
+    return own || JSON.parse(localStorage.getItem(_SESSION_KEY));
+  } catch { return null; }
 }
 
 // ── Startup ───────────────────────────────────────────────────────────────────
-const urlUdid = new URLSearchParams(location.search).get('view');
 loadSims().then(async () => {
+  const s = restoreSession();
+  function restorePanel(id) {
+    const sim = allSims.find(s => s.id === id);
+    if (!sim || simPanels.has(id)) return;
+    const state = s?.controls?.[id];
+    const match = sim.platform === 'android' && !sim.physical && sim.avd && sim.avd === state?.avd;
+    addSimPanel(id, sim.name, sim.width, sim.height, sim.platform, false, match ? state : null);
+  }
   if (urlUdid) {
-    const sim = allSims.find(s => s.id === urlUdid);
-    if (sim) addSimPanel(sim.id, sim.name, sim.width, sim.height, sim.platform);
+    restorePanel(urlUdid);
     return;
   }
-
-  const s = restoreSession();
   if (!s) return;
 
   // Restore sliders before opening panels so streams pick up the right values
@@ -1410,12 +1450,13 @@ loadSims().then(async () => {
   }
 
   // Restore open simulator panels (only those still running). Phones only get one.
-  const restoreUdids = isMobileViewport() ? (s.openUdids || []).slice(0, 1) : (s.openUdids || []);
-  for (const udid of restoreUdids) {
-    const sim = allSims.find(sim => sim.id === udid);
-    if (sim) addSimPanel(sim.id, sim.name, sim.width, sim.height, sim.platform);
-  }
+  const ids = s.openUdids || [];
   termPinned = !!s.termPinned;
+  restoringPanels = true;
+  try {
+    for (const id of isMobileViewport() ? ids.slice(0, 1) : ids) restorePanel(id);
+  } finally { restoringPanels = false; }
+  if (simPanels.size) saveSession();
   $('btn-pin-term').classList.toggle('active', termPinned);
   if(metroDiscovery.enabled)await restoreConsoleTabs();
   if (s.termOpen && (terminalEnabled||termTabs.length)) {await openTerminal();restoreActiveDeveloperTab();}

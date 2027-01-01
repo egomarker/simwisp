@@ -15,7 +15,6 @@ const RECOVERY_TIMEOUT = 3000;
 export class SimStream {
   #viewOnly = false;
   #liveTouch = false;
-  #twoFinger = false;
   #udid; #canvas; #ctx;
   #ws = null; #connectTimer = null; #reconnectTimer = null; #watchdog = null;
   #lastMessageAt = 0; #firstFrame = false; #captureUnavailable = false;
@@ -28,7 +27,8 @@ export class SimStream {
   // Emulator scrcpy's unscaled native budget must survive scaled/headless reconnects.
   #scrcpyBaseSize = null; #effectiveCapture = null;
   #onStatus; #onFirstFrame; #onOrientationChange; #onRotateStart; #onRotateEnd;
-  #onStats; #onAccessibility; #sound; #onStopped; #onBackends; #cancelPointer = () => {}; #statsTimer = null;
+  #avd; #reloadControls; #onControlsChange;
+  #onStats; #onAccessibility; #sound; #navigation; #onStopped; #onBackends; #cancelPointer = () => {}; #statsTimer = null;
   #stats = { frames: 0, bytes: 0, dropped: 0, lastFrames: 0, lastBytes: 0, lastAt: 0, fps: 0, bps: 0, avgFrame: 0 };
   #serverStats = { fps: null, sentFps: null, quality: null };
 
@@ -47,7 +47,7 @@ export class SimStream {
       onRotateEnd,
       onStats,
       onAccessibility,
-      sound,
+      sound, navigation, reloadControls, onControlsChange,
       onStopped,
     } = {}
   ) {
@@ -63,7 +63,10 @@ export class SimStream {
     this.#onRotateEnd = onRotateEnd ?? (() => {});
     this.#onStats = onStats ?? (() => {});
     this.#onAccessibility = onAccessibility ?? (() => {});
-    this.#sound = sound;
+    this.#sound = sound; this.#navigation = viewOnly ? null : navigation;
+    this.#onControlsChange = onControlsChange;
+    if (this.#sound) this.#sound.onChange = onControlsChange;
+    if (this.#navigation) this.#navigation.onChange = onControlsChange;
     this.#onStopped = onStopped ?? (() => {});
     this.#onBackends = onBackends ?? (() => {});
 
@@ -71,7 +74,16 @@ export class SimStream {
     if (backends) Object.assign(this.settings, { capture_backend: backends.capture, input_backend: backends.input, jpeg_scale: backends.scaling, native_scale: backends.nativeScaling });
 
     if (!this.#viewOnly) this.#setupPointer();
-    this.#connect();
+    this.#connect(viewOnly ? null : reloadControls);
+  }
+
+  get reloadControls() {
+    if (this.#destroyed || !this.#ws) return null;
+    const pending = this.#reloadControls;
+    const avd = pending?.avd || this.#avd;
+    const sound = this.#sound?.reloadFormat(pending?.sound);
+    const navigation = pending?.navigation === true || this.#navigation?.reloadOpen;
+    return avd && (sound || navigation) ? { avd, sound, navigation } : null;
   }
 
   send(msg) {
@@ -83,10 +95,23 @@ export class SimStream {
   }
 
   updateSettings(patch) {
+    const wasPaused = this.settings.stream_paused === true;
     Object.assign(this.settings, patch);
-    if (typeof patch.stream_paused === 'boolean') this.#sound?.pause(patch.stream_paused);
-    if (patch.stream_paused === true) { this.#cancelPointer(); this.#resetDecoder(); }
-    this.send({ type: 'settings', ...patch });
+    let resume;
+    if (patch.stream_paused === true) {
+      const hidden = patch.tab_hidden === true;
+      this.#sound?.pause(hidden);
+      if (hidden) this.#navigation?.pause();
+      else { this.#reloadControls = null; this.#navigation?.close(); }
+      this.#cancelPointer(); this.#resetDecoder();
+      // A paused decoder cannot satisfy a recovery deadline. Resume gets a new epoch.
+      this.#awaitingRecovery = false; this.#recoveryEpoch = null;
+    } else if (wasPaused && patch.stream_paused === false) {
+      this.#lastMessageAt = Date.now();
+      if (this.#ws) this.#feedback(this.#ws);
+      resume = this.#sound?.resume();
+    }
+    this.send({ type: 'settings', ...patch, ...(resume ? { audio_resume: resume } : {}) });
   }
 
   switchBackends(choices) {
@@ -97,10 +122,8 @@ export class SimStream {
     this.#connect();
   }
 
-  setTwoFinger(enabled) {
-    this.#twoFinger = Boolean(enabled);
-  }
   destroy() {
+    this.#navigation?.bind(null); this.#navigation = null;
     this.#sound?.destroy(); this.#sound = null;
     this.#cancelPointer(); this.#destroyed = true; this.#resetDecoder();
     clearTimeout(this.#noFrameTimer);
@@ -133,7 +156,7 @@ export class SimStream {
   }
 
   #unsupported(message) {
-    this.#sound?.bind(null);
+    this.#sound?.bind(null); this.#navigation?.bind(null);
     this.#resetDecoder();
     clearTimeout(this.#noFrameTimer); clearTimeout(this.#connectTimer);
     clearTimeout(this.#reconnectTimer); clearInterval(this.#watchdog); clearInterval(this.#statsTimer); clearInterval(this.#feedbackTimer);
@@ -284,6 +307,7 @@ export class SimStream {
       if (this.#scrcpyBaseSize && this.#effectiveCapture !== 'scrcpy') this.#scrcpyBaseSize = null;
       // Odd capture sizes have even 4:2:0 padding; never show that padding.
       this.#ctx.drawImage(frame, 0, 0, width, height, 0, 0, this.#canvas.width, this.#canvas.height);
+      const firstDraw = this.#lastRenderedTimestamp < 0;
       this.#lastRenderedTimestamp = frame.timestamp; this.#stats.frames++;
       if (!this.#firstFrame || this.#captureUnavailable) {
         const first = !this.#firstFrame;
@@ -291,9 +315,27 @@ export class SimStream {
         clearTimeout(this.#noFrameTimer); this.#onStatus('streaming');
         if (first) this.#onFirstFrame();
       }
+      if (firstDraw) this.#restorePanelControls();
     } catch (failure) { error = failure; }
     finally { frame.close(); }
     if (error) this.#recover(error, token);
+  }
+
+  #restorePanelControls() {
+    // The first displayed video frame and this viewer's capabilities can
+    // arrive in either order. Consume the saved choices once, never on an IDR.
+    const state = this.#reloadControls;
+    if (!state || this.#avd == null) return;
+    const match = this.#avd && state.avd === this.#avd;
+    if (match && (this.#lastRenderedTimestamp < 0 || this.settings.stream_paused || document.hidden)) return;
+    this.#reloadControls = null;
+    if (match) {
+      if (state.navigation === true) this.#navigation?.restore();
+      if (this.#sound?.restore(state.sound)) {
+        this.send({ type: 'settings', stream_paused: false, audio_resume: this.#sound.resume() });
+      }
+    }
+    this.#onControlsChange?.();
   }
 
   #sessionReady() {
@@ -304,9 +346,11 @@ export class SimStream {
     this.send({ type: 'video_ready', flow: 'paced-v1' });
   }
 
-  #connect() {
+  #connect(reloadControls = null) {
     if (this.#destroyed) return;
-    this.#sound?.bind(null);
+    // Only the initial connection can inherit intent. A reconnect starts clean.
+    this.#avd = null; this.#reloadControls = reloadControls;
+    this.#sound?.bind(null); this.#navigation?.bind(null);
     clearTimeout(this.#connectTimer); clearTimeout(this.#reconnectTimer); clearTimeout(this.#noFrameTimer);
     clearInterval(this.#feedbackTimer); this.#feedbackTimer = null;
     this.#awaitingRecovery = false; this.#recoveryEpoch = null; this.#receivedEpoch = null; this.#receivedID = null;
@@ -342,7 +386,9 @@ export class SimStream {
       if (this.#ws !== ws || this.#destroyed) return;
       clearTimeout(this.#connectTimer); clearTimeout(this.#noFrameTimer);
       clearInterval(this.#feedbackTimer); this.#feedbackTimer = null; this.#resetDecoder();
-      this.#sound?.bind(null);
+      this.#reloadControls = null;
+      this.#sound?.bind(null); this.#navigation?.bind(null);
+      this.#onControlsChange?.();
       this.#onStatus('reconnecting');
       this.#reconnectTimer = setTimeout(() => this.#connect(), RECONNECT_DELAY);
     };
@@ -373,15 +419,22 @@ export class SimStream {
           this.#configureVideo(msg, ws);
         } else if (msg.type === 'accessibility_status' || msg.type === 'accessibility_event') {
           if (this.settings.accessibility_enabled === true && this.settings.stream_paused !== true) this.#onAccessibility(msg);
+        } else if (msg.type === 'audio_ready') {
+          this.#sound?.ready(msg.revision);
+        } else if (msg.type === 'talkback_result') {
+          this.#navigation?.receive(msg);
         } else if (msg.type === 'input_capabilities') {
           if (msg.video_flow !== 'paced-v1') { this.#unsupported('Streaming protocol updated; update the app and reload this page.'); return; }
           this.#sound?.bind(msg.audio_viewer || null);
+          this.#navigation?.bind(msg.talkback_navigation === true ? ws : null);
           this.#liveTouch = msg.live_touch === true;
           this.#sessionReady();
+          this.#avd = msg.emulator_avd || '';
+          this.#restorePanelControls();
         } else if (msg.type === 'capture_error' || msg.type === 'input_error') {
           console.warn('Simwisp:', msg.message);
           if (msg.type === 'input_error' && this.settings.input_backend === 'native') this.#onBackends(msg);
-          if (msg.type === 'capture_error') { this.#captureUnavailable = true; this.#resetDecoder(); this.#onStatus('no-frames'); }
+          if (msg.type === 'capture_error') { this.#navigation?.close(); this.#captureUnavailable = true; this.#resetDecoder(); this.#onStatus('no-frames'); }
         } else if (msg.type === 'frame_heartbeat') {
           this.#lastMessageAt = Date.now();
         } else if (msg.type === 'rotated') {
@@ -396,7 +449,7 @@ export class SimStream {
     };
     clearInterval(this.#watchdog);
     this.#watchdog = setInterval(() => {
-      if (this.#ws?.readyState === WebSocket.OPEN && this.#lastMessageAt > 0 && Date.now() - this.#lastMessageAt > WATCHDOG_STALE) this.#connect();
+      if (this.settings.stream_paused !== true && this.#ws?.readyState === WebSocket.OPEN && this.#lastMessageAt > 0 && Date.now() - this.#lastMessageAt > WATCHDOG_STALE) this.#connect();
     }, WATCHDOG_POLL);
     clearInterval(this.#statsTimer);
     // A reconnect starts a fresh rate window; old partial-window bytes/frames
@@ -517,8 +570,8 @@ export class SimStream {
       canvas.setPointerCapture(e.pointerId);
       activePointer = e.pointerId;
       origin = norm(e);
-      // Freeze mode for this drag; do not send Quartz down/move/up in 2F.
-      twoFingerGesture = this.#twoFinger;
+      // Freeze the mode for this drag, even if navigation closes before release.
+      twoFingerGesture = this.#navigation?.twoFingerMode === true;
       live = !twoFingerGesture && this.#liveTouch &&
              this.#ws?.readyState === WebSocket.OPEN;
       dragging = false;

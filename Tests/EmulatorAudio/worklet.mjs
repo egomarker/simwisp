@@ -31,11 +31,14 @@ assert.ok(render(u8).every(v => !v), 're-buffer after silence');
 let click = [];
 for (let i=0; i<25; ++i) click.push(...render(u8).filter(v => v !== 0));
 assert.deepEqual(click, [.5,.5,.5,.5], 'short isolated click is not stranded');
+send(u8, values);
+u8.port.onmessage({ data: null });
+assert.equal(u8.process([], []), false, 'retire the old worklet without replaying buffered PCM');
 const s16 = player(48000, 16);
 const full = new Int16Array(2880);
 full.set([-32768, 0, 32767]); send(s16, full);
 assert.deepEqual([...render(s16, 3)], [-1,0,32767 / 32768], 'signed PCM mapping');
-assert.deepEqual(received, [720,1,5760], 'transfer acknowledgements are byte counts');
+assert.deepEqual(received, [720,1,720,5760], 'transfer acknowledgements are byte counts');
 const ring = s16.ring;
 for (let i = 0; i < 100; ++i) {
   send(s16, new Int16Array(1440).fill(i)); render(s16);
