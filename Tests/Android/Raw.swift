@@ -7,6 +7,62 @@ func rawFixtureEndpoint(_ root:URL)throws->EmulatorRawEndpoint {
     guard let port=peer["port"] as? Int else{throw WispError("No owned raw peer")}
     return try EmulatorRawEndpoint(port:port,token:"owned-raw-fixture-secret")
 }
+
+// Drive a single real RAW transport and encoder. Each batch ends in a known
+// good frame so the receiver's timestamp is a barrier, not a timing guess.
+func runRawSequenceTests(root: URL) throws -> Int {
+    let mode = root.appendingPathComponent("raw-mode.json"), life = DispatchGroup()
+    let s = AndroidRawSession(serial: "emulator-5554", maxSize: 64, network: DispatchQueue(label: "fixture.raw-order"),
+                              lifecycle: life, discovery: { _ in try rawFixtureEndpoint(root) })
+    var script = [[String: Any]](), checks = 0
+    func check(_ ok: Bool, _ why: String) throws {
+        guard ok else { throw WispError("RAW rotation: " + why) }
+        checks += 1
+    }
+    func frame(_ sequence: Int, _ time: Int, landscape: Bool = false) -> [String: Any] {
+        ["sequence": sequence, "timestampUS": time, "rotation": landscape]
+    }
+    func send(_ batch: [[String: Any]], through time: UInt64, accepted: UInt64) throws {
+        script += batch
+        try jsonData(["frames": script]).write(to: mode, options: .atomic)
+        if script.count == batch.count { s.start() }
+        let deadline = monotonic() + 5
+        while monotonic() < deadline && s.diagnostics["source_timestamp_us"] as? UInt64 != time && s.state.error == nil {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if let error = s.state.error { throw WispError(error) }
+        try check(s.state.ready && s.diagnostics["source_timestamp_us"] as? UInt64 == time, "no fresh frame at \(time)")
+        try check(s.diagnostics["source_frames"] as? UInt64 == accepted, "unexpected frame accepted at \(time)")
+    }
+    func encode(width: Int, height: Int, creations: UInt64) throws {
+        let f = try s.h264(quality: 1, fps: 60, forceKeyframe: false, dataSaver: true)
+        try check(f?.width == width && f?.height == height && f?.keyframe == true, "missing keyframe after resize")
+        try check(s.diagnostics["encoder_creations"] as? UInt64 == creations, "unexpected encoder reset")
+    }
+    defer { s.stop(); _ = life.wait(timeout: .now()+4) }
+    try send([frame(41, 100)], through: 100, accepted: 1)
+    try encode(width: 32, height: 64, creations: 1)
+    // Same-size duplicates and regressions must not poison the next frame.
+    try send([frame(41, 101), frame(3, 102), frame(42, 103)], through: 103, accepted: 2)
+    try send([frame(42, 104, landscape: true)], through: 104, accepted: 3)
+    try encode(width: 64, height: 32, creations: 2)
+    // An old portrait image must not undo rotation; a fresh reset to zero may.
+    try send([frame(99, 100), frame(0, 105)], through: 105, accepted: 4)
+    try encode(width: 32, height: 64, creations: 3)
+    try send([frame(0, 106), frame(1, 107)], through: 107, accepted: 5)
+    try send([["inactive": true], frame(1, 107), frame(0, 108)], through: 108, accepted: 6)
+    let awake = try s.h264(quality: 1, fps: 60, forceKeyframe: false, dataSaver: true)
+    try check(awake != nil && s.diagnostics["encoder_creations"] as? UInt64 == 3, "same-size wake did not reuse encoder")
+    // Even a high counter from before wake must not suppress the next fresh image.
+    try send([frame(99, 105), frame(1, 109)], through: 109, accepted: 7)
+    // Wire validation still precedes deduplication: malformed repeats are errors.
+    script.append(["sequence": 1, "timestampUS": 109, "corrupt": true])
+    try jsonData(["frames": script]).write(to: mode, options: .atomic)
+    try check(life.wait(timeout: .now()+5) == .success, "malformed repeat did not terminate capture")
+    try check(s.state.error?.contains("Invalid RGBA8888") == true && !s.state.ready, "malformed repeat bypassed validation")
+    return checks
+}
+
 func runRawTests(root:URL)throws {
     var checks=0
     func check(_ b:Bool,_ name:String){if !b { fputs("FAIL Raw: \(name)\n",stderr) };precondition(b,name);checks+=1}
@@ -79,7 +135,8 @@ func runRawTests(root:URL)throws {
     check(rotated?.keyframe==true && rotated?.width==64 && rotated?.height==32 && s.diagnostics["encoder_creations"] as? UInt64==2,"actual geometry alone replaces encoder and forces keyframe")
     s.stop();check(life.wait(timeout:.now()+4) == .success,"cancel wakes idle poll, joins curl and encoder");check(s.state.finished && !s.state.ready,"stopped source cannot resurrect")
     let args=try command("/bin/ps",["-axo","args="],timeout:2);check(!args.text.contains("authorization: Bearer owned-raw-fixture-secret"),"credentials never enter process arguments")
-    for scenario in ["corrupt","compressed","oversize","duplicate","png","secondary","badDimensions","grpcError","badContentType","eof","auth"] {
+    checks += try runRawSequenceTests(root: root)
+    for scenario in ["corrupt","compressed","oversize","png","secondary","badDimensions","grpcError","badContentType","eof","auth"] {
         try mode([scenario:true]);let l=DispatchGroup(),bad=AndroidRawSession(serial:"emulator-5554",maxSize:64,network:network,lifecycle:l,discovery:{_ in let e=try rawFixtureEndpoint(root);return scenario=="auth" ? try EmulatorRawEndpoint(port:e.port,token:"wrong-fixture-secret"):e})
         bad.start();try wait("malformed/error raw \(scenario)"){bad.state.error != nil};check(!bad.canEncode(dataSaver:false,forceKeyframe:true),"failed source cannot keep cached pixels: "+scenario);bad.stop();check(l.wait(timeout:.now()+4) == .success,"malformed source cleanup: "+scenario)
     }

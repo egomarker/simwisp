@@ -23,7 +23,10 @@ server.on('stream',(s,h)=>{
   s.on('wantTrailers',()=>s.sendTrailers({'grpc-status':String(init.grpcError?13:0)}));
   if(init.grpcError){s.end();return}
   function send(){
-   if(s.destroyed)return;const m=mode();if(m.eof){s.end();return}
+   if(s.destroyed)return;
+   // A scripted stream waits at the end of each batch until the test appends more frames.
+   const config=mode(),m=config.frames ? (config.frames[seq]??{noInitial:true}) : config;
+   if(m.eof){s.end();return}
    if(m.noInitial || (m.static && !initial && !wasInactive && m.revision===lastRevision) || (m.inactive && wasInactive)){timer=setTimeout(send,25);return}
    let proto;
    if(m.inactive){proto=Buffer.alloc(0);wasInactive=true}
@@ -42,7 +45,7 @@ server.on('stream',(s,h)=>{
     const marker=seq%Math.max(1,w-12);for(let y=2;y<Math.min(12,h);y++)px.fill(Buffer.from([245,245,245,255]),(y*w+marker)*4,(y*w+Math.min(w,marker+8))*4);
     const format=Buffer.concat([field(1,m.png?0:1),field(3,m.badDimensions?4097:w),field(4,h),field(5,m.secondary?1:0)]);
     const raw=m.corrupt?px.subarray(0,px.length-1):px;
-    proto=Buffer.concat([bytes(1,format),bytes(4,raw),field(5,m.duplicate?0:seq),field(6,BigInt(Date.now())*1000n)]);
+    proto=Buffer.concat([bytes(1,format),bytes(4,raw),field(5,m.sequence??seq),field(6,m.timestampUS??BigInt(Date.now())*1000n)]);
    }
    const header=Buffer.alloc(5);header[0]=m.compressed?1:0;header.writeUInt32BE(m.oversize?33554432+65537:proto.length,1);
    const packet=Buffer.concat([header,proto]);record({kind:'raw-frame',id,seq,inactive:!!m.inactive,bytes:proto.length});seq++;initial=false;lastRevision=m.revision;

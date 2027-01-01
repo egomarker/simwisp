@@ -57,18 +57,34 @@ final class AndroidRawSession: @unchecked Sendable {
                 guard !stopped else{return};try p.run();process=p
                 try stdout.fileHandleForWriting.close();try stderr.fileHandleForWriting.close();try stdin.fileHandleForReading.close()
                 let outputFD=stdout.fileHandleForReading.fileDescriptor,errorFD=stderr.fileHandleForReading.fileDescriptor,cancelFD=wake.fileHandleForReading.fileDescriptor
-                var headers=EmulatorRawWire.Headers(),messages=EmulatorRawWire.Messages(),firstPacket=false,lastSequence:UInt64?,pending:EmulatorRawWire.Bytes?
+                var headers=EmulatorRawWire.Headers(),messages=EmulatorRawWire.Messages(),firstPacket=false,pending:EmulatorRawWire.Bytes?
+                var lastSequence: UInt64 = 0
                 let readBuffer=UnsafeMutableRawBufferPointer.allocate(byteCount:65536,alignment:64)
                 defer { readBuffer.deallocate() }
                 let initialDeadline=monotonic()+8
                 func accept(_ data:EmulatorRawWire.Bytes)throws{
                     let frame=try EmulatorRawWire.image(data,maxSize:maxSize);firstPacket=true
-                    if frame.active {if let previous=lastSequence,frame.sequence<=previous{throw WispError("Stale emulator raw image sequence")};lastSequence=frame.sequence}
-                    lock.withLock{
-                        guard !cancelled else{return}
-                        if !frame.active{latest=nil;available=false;ready=false;availabilityGeneration &+= 1;return}
-                        if latest != nil{dropped &+= 1};latest=frame;version &+= 1;received &+= 1;receivedBytes &+= UInt64(frame.bytes.count);dimensions=(frame.width,frame.height);lastAt=monotonic();sourceTimestamp=frame.timestampUS;available=true;ready=true
-                    };notify()
+                    let changed = lock.withLock { () -> Bool in
+                        guard !cancelled else { return false }
+                        if !frame.active {
+                            latest=nil;available=false;ready=false;availabilityGeneration &+= 1
+                            return true
+                        }
+                        // Rotation or display wake can repeat or reset the emulator's counter.
+                        // Rebase only on a fresh image; a late frame must not undo the resize.
+                        let size = (frame.width, frame.height)
+                        if !available || dimensions != size {
+                            guard frame.timestampUS > sourceTimestamp else { return false }
+                        } else {
+                            guard frame.sequence > lastSequence, frame.timestampUS >= sourceTimestamp else { return false }
+                        }
+                        lastSequence = frame.sequence
+                        if latest != nil { dropped &+= 1 }
+                        latest=frame;version &+= 1;received &+= 1;receivedBytes &+= UInt64(frame.bytes.count)
+                        dimensions=size;lastAt=monotonic();sourceTimestamp=frame.timestampUS;available=true;ready=true
+                        return true
+                    }
+                    if changed { notify() }
                 }
                 while !stopped {
                     if let value=pending,headers.ready{pending=nil;try accept(value)}
